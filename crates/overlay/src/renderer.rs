@@ -9,10 +9,10 @@ use tiny_skia::{
 
 fn category_label_color(cat: Category) -> Color {
     match cat {
-        Category::Fps => Color::from_rgba8(134, 239, 172, 255),  // mint green
-        Category::Gpu => Color::from_rgba8(74, 222, 128, 255),   // emerald
+        Category::Fps => Color::from_rgba8(251, 191, 36, 255),   // warm amber/gold
+        Category::Gpu => Color::from_rgba8(74, 222, 128, 255),   // emerald green
         Category::Cpu => Color::from_rgba8(96, 165, 250, 255),   // sky blue
-        Category::Ram => Color::from_rgba8(192, 132, 252, 255),  // lavender
+        Category::Ram => Color::from_rgba8(192, 132, 252, 255),  // lavender purple
     }
 }
 

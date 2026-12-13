@@ -82,7 +82,7 @@ fn metric_dot_color(id: MetricId) -> Color32 {
         | MetricId::FpsAvg
         | MetricId::Fps1PercentLow
         | MetricId::FrametimeMs
-        | MetricId::FrametimeGraph => Color32::from_rgb(134, 239, 172),
+        | MetricId::FrametimeGraph => Color32::from_rgb(251, 191, 36),
         MetricId::GpuUtil
         | MetricId::GpuCoreClock
         | MetricId::GpuMemClock
