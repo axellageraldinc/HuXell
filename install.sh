@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+echo "==> Building HuXell read-only Vulkan stopwatch layer..."
+make -C "$ROOT/vk-layer"
+
+echo "==> Building HuXell Rust workspace (release)..."
+cargo build --release --manifest-path "$ROOT/Cargo.toml"
+
+echo "==> Installing binaries to ~/.local/bin..."
+install -Dm755 "$ROOT/target/release/huxell-overlay" "$HOME/.local/bin/huxell-overlay"
+install -Dm755 "$ROOT/target/release/huxell-ctl" "$HOME/.local/bin/huxell-ctl"
+install -Dm755 "$ROOT/target/release/huxell-settings" "$HOME/.local/bin/huxell-settings"
+
+echo "==> Installing Vulkan implicit layer..."
+install -Dm755 "$ROOT/vk-layer/libhuxell_vk_x86_64.so" \
+    "$HOME/.local/share/vulkan/implicit_layer.d/libhuxell_vk_x86_64.so"
+install -Dm644 "$ROOT/vk-layer/VkLayer_huxell_stopwatch.json" \
+    "$HOME/.local/share/vulkan/implicit_layer.d/VkLayer_huxell_stopwatch.json"
+
+echo "==> Installing systemd user units..."
+install -Dm644 "$ROOT/systemd/huxell.service" "$HOME/.config/systemd/user/huxell.service"
+install -Dm644 "$ROOT/systemd/huxell-toggle.service" "$HOME/.config/systemd/user/huxell-toggle.service"
+
+echo "==> Installing desktop entry..."
+mkdir -p "$HOME/.local/share/applications"
+cat <<EOF > "$HOME/.local/share/applications/huxell-settings.desktop"
+[Desktop Entry]
+Type=Application
+Name=HuXell Settings
+Comment=Configure HuXell performance overlay
+Exec=$HOME/.local/bin/huxell-settings
+Icon=utilities-system-monitor
+Categories=Utility;System;
+Terminal=false
+EOF
+
+echo "==> Installing KDE Plasma 6 toggle hotkey script (default: Alt+F12)..."
+SCRIPT_DIR="$HOME/.local/share/kwin/scripts/huxelltoggle"
+mkdir -p "$SCRIPT_DIR/contents/code"
+cat <<'EOF' > "$SCRIPT_DIR/metadata.json"
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Authors": [{ "Name": "HuXell" }],
+        "Description": "Global hotkey to toggle HuXell overlay",
+        "Id": "huxelltoggle",
+        "Name": "HuXell Toggle",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}
+EOF
+cat <<'EOF' > "$SCRIPT_DIR/contents/code/main.js"
+registerShortcut("Toggle HuXell", "Toggle HuXell overlay", "Alt+F12", function() {
+    callDBus("org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+             "org.freedesktop.systemd1.Manager", "StartUnit",
+             "huxell-toggle.service", "replace");
+});
+EOF
+
+if command -v kwriteconfig6 >/dev/null 2>&1; then
+    kwriteconfig6 --file kwinrc --group Plugins --key huxelltoggleEnabled true || true
+fi
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user daemon-reload
+    systemctl --user enable --now huxell.service
+    systemctl --user restart huxell.service
+fi
+
+if command -v qdbus6 >/dev/null 2>&1; then
+    qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript huxelltoggle >/dev/null 2>&1 || true
+    qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$SCRIPT_DIR/contents/code/main.js" huxelltoggle >/dev/null 2>&1 || true
+    qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.start >/dev/null 2>&1 || true
+    qdbus6 org.kde.KWin /KWin org.kde.KWin.reconfigure >/dev/null 2>&1 || true
+fi
+
+echo "==> Done! Launch games with: HUXELL=1 %command%"

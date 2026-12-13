@@ -1,0 +1,17 @@
+[package]
+name = "huxell-overlay"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "huxell-overlay"
+path = "src/main.rs"
+
+[dependencies]
+huxell-common = { path = "../common" }
+wayland-client = { workspace = true }
+wayland-protocols-wlr = { workspace = true }
+tiny-skia = { workspace = true }
+libc = { workspace = true }
+fontdue = "0.9"
+ksni = { version = "0.3.9", features = ["blocking"] }

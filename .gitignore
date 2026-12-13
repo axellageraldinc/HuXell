@@ -1,0 +1,5 @@
+/target
+vk-layer/*.so
+**/*.rs.bk
+*.swp
+.DS_Store

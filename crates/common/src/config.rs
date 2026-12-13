@@ -1,0 +1,193 @@
+//! TOML-serializable HUD configuration with live reload support.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Orientation {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Position {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MetricId {
+    FpsCurrent,
+    FpsAvg,
+    Fps1PercentLow,
+    FrametimeMs,
+    FrametimeGraph,
+    GpuUtil,
+    GpuCoreClock,
+    GpuMemClock,
+    GpuTemp,
+    GpuPower,
+    GpuVram,
+    CpuUtil,
+    CpuClocks,
+    CpuTemp,
+    CpuPower,
+    RamUsage,
+}
+
+impl MetricId {
+    pub const ALL: &'static [(MetricId, &str)] = &[
+        (MetricId::FpsCurrent, "FPS"),
+        (MetricId::FpsAvg, "FPS Avg"),
+        (MetricId::Fps1PercentLow, "1% Low"),
+        (MetricId::FrametimeMs, "Frametime"),
+        (MetricId::FrametimeGraph, "Frametime Graph"),
+        (MetricId::GpuUtil, "GPU Util"),
+        (MetricId::GpuCoreClock, "GPU Core Clock"),
+        (MetricId::GpuMemClock, "GPU Mem Clock"),
+        (MetricId::GpuTemp, "GPU Temp"),
+        (MetricId::GpuPower, "GPU Power"),
+        (MetricId::GpuVram, "GPU VRAM"),
+        (MetricId::CpuUtil, "CPU Util"),
+        (MetricId::CpuClocks, "CPU Clocks"),
+        (MetricId::CpuTemp, "CPU Temp"),
+        (MetricId::CpuPower, "CPU Power"),
+        (MetricId::RamUsage, "RAM"),
+    ];
+
+    pub fn label(self) -> &'static str {
+        MetricId::ALL
+            .iter()
+            .find(|(id, _)| *id == self)
+            .map(|(_, l)| *l)
+            .unwrap_or("?")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MetricEntry {
+    pub id: MetricId,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub orientation: Orientation,
+    pub position: Position,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub background_alpha: f32,
+    pub font_size: f32,
+    pub corner_radius: f32,
+    pub padding: f32,
+    pub auto_show_on_game: bool,
+    /// Global shortcut for `huxell-ctl toggle`, written into the KWin script.
+    pub hotkey_toggle: String,
+    pub poll_interval_ms: u64,
+    pub graph_interval_ms: u64,
+    pub frametime_graph_samples: usize,
+    pub metrics: Vec<MetricEntry>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let default_order = [
+            MetricId::FpsCurrent,
+            MetricId::FpsAvg,
+            MetricId::Fps1PercentLow,
+            MetricId::FrametimeMs,
+            MetricId::FrametimeGraph,
+            MetricId::GpuUtil,
+            MetricId::GpuCoreClock,
+            MetricId::GpuMemClock,
+            MetricId::GpuTemp,
+            MetricId::GpuPower,
+            MetricId::GpuVram,
+            MetricId::CpuUtil,
+            MetricId::CpuClocks,
+            MetricId::CpuTemp,
+            MetricId::CpuPower,
+            MetricId::RamUsage,
+        ];
+        Config {
+            orientation: Orientation::Vertical,
+            position: Position::TopLeft,
+            offset_x: 12,
+            offset_y: 12,
+            background_alpha: 0.88,
+            font_size: 15.0,
+            corner_radius: 6.0,
+            padding: 10.0,
+            auto_show_on_game: true,
+            hotkey_toggle: "Alt+F12".to_string(),
+            poll_interval_ms: 250,
+            graph_interval_ms: 100,
+            frametime_graph_samples: 120,
+            metrics: default_order
+                .into_iter()
+                .map(|id| MetricEntry {
+                    id,
+                    enabled: id != MetricId::FpsAvg
+                        && id != MetricId::Fps1PercentLow
+                        && id != MetricId::GpuMemClock,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &std::path::Path) -> std::io::Result<Config> {
+        let text = std::fs::read_to_string(path)?;
+        toml::from_str(&text)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = toml::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        std::fs::write(path, text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_roundtrips_through_toml() {
+        let cfg = Config::default();
+        let text = toml::to_string(&cfg).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.orientation, cfg.orientation);
+        assert_eq!(back.position, cfg.position);
+        assert_eq!(back.metrics.len(), cfg.metrics.len());
+        assert_eq!(back.metrics[0].id, MetricId::FpsCurrent);
+    }
+
+    #[test]
+    fn partial_file_gets_defaults() {
+        let cfg: Config = toml::from_str("[metrics]\n").unwrap_or_else(|_| {
+            // serde(default) on the struct: missing fields filled from Default
+            toml::from_str("").unwrap()
+        });
+        assert_eq!(cfg.font_size, 15.0);
+    }
+
+    #[test]
+    fn metric_reorder_preserved() {
+        let cfg: Config = toml::from_str(
+            "[[metrics]]\nid = \"GpuUtil\"\nenabled = true\n\n[[metrics]]\nid = \"FpsCurrent\"\nenabled = true\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.metrics[0].id, MetricId::GpuUtil);
+        assert_eq!(cfg.metrics[1].id, MetricId::FpsCurrent);
+    }
+}

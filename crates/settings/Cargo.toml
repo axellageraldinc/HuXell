@@ -1,0 +1,12 @@
+[package]
+name = "huxell-settings"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "huxell-settings"
+path = "src/main.rs"
+
+[dependencies]
+huxell-common = { path = "../common" }
+eframe = { workspace = true }

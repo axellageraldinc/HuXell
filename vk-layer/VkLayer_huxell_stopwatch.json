@@ -1,0 +1,25 @@
+{
+    "file_format_version": "1.2.0",
+    "layer": {
+        "name": "VK_LAYER_HUXELL_stopwatch",
+        "type": "GLOBAL",
+        "library_path": ".//libhuxell_vk_x86_64.so",
+        "api_version": "1.3.0",
+        "implementation_version": "1",
+        "description": "HuXell read-only frame timestamp stopwatch (no drawing)",
+        "enable_environment": {
+            "HUXELL": "1"
+        },
+        "disable_environment": {
+            "HUXELL_DISABLE": "1"
+        },
+        "functions": {
+            "vkGetInstanceProcAddr": "huxell_GetInstanceProcAddr",
+            "vkGetDeviceProcAddr": "huxell_GetDeviceProcAddr",
+            "vkNegotiateLoaderLayerInterfaceVersion": "huxell_vkNegotiateLoaderLayerInterfaceVersion"
+        },
+        "device_extensions": null,
+        "instance_extensions": null,
+        "pre_instance_functions": null
+    }
+}

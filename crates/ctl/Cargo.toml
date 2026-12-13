@@ -1,0 +1,11 @@
+[package]
+name = "huxell-ctl"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "huxell-ctl"
+path = "src/main.rs"
+
+[dependencies]
+libc = { workspace = true }

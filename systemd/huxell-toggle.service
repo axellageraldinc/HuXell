@@ -1,0 +1,6 @@
+[Unit]
+Description=Toggle HuXell Overlay Visibility
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/huxell-ctl toggle

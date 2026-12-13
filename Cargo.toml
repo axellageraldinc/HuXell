@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/common",
+    "crates/overlay",
+    "crates/ctl",
+    "crates/settings",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+libc = "0.2"
+nvml-wrapper = "0.10"
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+tiny-skia = "0.11"
+eframe = "0.28"
