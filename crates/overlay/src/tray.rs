@@ -14,53 +14,14 @@ pub struct HuXellTray {
     quit: Arc<AtomicBool>,
 }
 
-/// Generate a crisp 22x22 ARGB32 (network byte order) pulse icon for KDE tray.
-fn pulse_icon() -> Icon {
-    const S: usize = 22;
-    let mut data = vec![0u8; S * S * 4];
-    let set_px = |buf: &mut [u8], x: usize, y: usize, a: u8, r: u8, g: u8, b: u8| {
-        if x < S && y < S {
-            let i = (y * S + x) * 4;
-            buf[i] = a;
-            buf[i + 1] = r;
-            buf[i + 2] = g;
-            buf[i + 3] = b;
-        }
-    };
+const TRAY_ICON_ARGB: &[u8] = include_bytes!("../../../assets/huxell-tray-32.argb");
 
-    // Dark rounded square background
-    for y in 1..S - 1 {
-        for x in 1..S - 1 {
-            let corner = (x <= 2 || x >= S - 3) && (y <= 2 || y >= S - 3);
-            if !corner {
-                let border = x == 1 || x == S - 2 || y == 1 || y == S - 2;
-                if border {
-                    set_px(&mut data, x, y, 255, 74, 222, 128); // mint green border
-                } else {
-                    set_px(&mut data, x, y, 240, 18, 22, 30); // dark fill
-                }
-            }
-        }
-    }
-
-    // Bright green ECG pulse waveform across the center
-    let wave: &[(usize, usize)] = &[
-        (3, 11), (4, 11), (5, 11), (6, 11),
-        (7, 10), (8, 8), (9, 6), (9, 7),
-        (10, 9), (10, 11), (10, 13), (11, 15), (11, 14),
-        (12, 12), (13, 10), (14, 11), (15, 11), (16, 11), (17, 11), (18, 11),
-    ];
-    for &(x, y) in wave {
-        set_px(&mut data, x, y, 255, 110, 245, 160);
-        if y + 1 < S - 2 {
-            set_px(&mut data, x, y + 1, 180, 74, 222, 128);
-        }
-    }
-
+/// Embedded 32x32 ARGB32 (network byte order) HuXell stopwatch/viewfinder logo.
+fn huxell_icon() -> Icon {
     Icon {
-        width: S as i32,
-        height: S as i32,
-        data,
+        width: 32,
+        height: 32,
+        data: TRAY_ICON_ARGB.to_vec(),
     }
 }
 
@@ -84,7 +45,7 @@ impl Tray for HuXellTray {
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        vec![pulse_icon()]
+        vec![huxell_icon()]
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {

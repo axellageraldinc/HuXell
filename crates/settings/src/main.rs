@@ -11,6 +11,7 @@ use eframe::egui::{self, Color32, Margin, RichText, Rounding, Stroke, Vec2};
 use huxell_common::config::{Config, MetricEntry, MetricId, Orientation, Position};
 
 const SOCKET_PATH: &str = "/tmp/huxell.sock";
+const APP_ICON_RGBA: &[u8] = include_bytes!("../../../assets/huxell-icon-64.rgba");
 
 fn config_path() -> PathBuf {
     let mut p = std::env::var("XDG_CONFIG_HOME")
@@ -198,6 +199,7 @@ struct SettingsApp {
     daemon_state: DaemonState,
     last_status_poll: Instant,
     toast: Option<(String, Instant)>,
+    logo_tex: Option<egui::TextureHandle>,
 }
 
 impl SettingsApp {
@@ -213,6 +215,7 @@ impl SettingsApp {
             daemon_state: query_daemon(),
             last_status_poll: Instant::now(),
             toast: None,
+            logo_tex: None,
         }
     }
 
@@ -332,16 +335,30 @@ impl eframe::App for SettingsApp {
             }
         }
 
-        // Top bar: title, live status pill, Show/Hide button, Reset
+        // Lazily upload the embedded 64x64 HuXell logo texture for the header
+        if self.logo_tex.is_none() {
+            let img = egui::ColorImage::from_rgba_unmultiplied([64, 64], APP_ICON_RGBA);
+            self.logo_tex = Some(ctx.load_texture(
+                "huxell-logo",
+                img,
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+
+        // Top bar: logo, title, live status pill, Show/Hide button, Reset
         egui::TopBottomPanel::top("header")
             .frame(
                 egui::Frame::none()
                     .fill(Color32::from_rgb(18, 21, 28))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(38, 43, 58)))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 43, 58)))
                     .inner_margin(Margin::symmetric(16.0, 12.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if let Some(tex) = &self.logo_tex {
+                        ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(26.0)));
+                        ui.add_space(4.0);
+                    }
                     ui.label(
                         RichText::new("HuXell")
                             .size(20.0)
@@ -922,10 +939,16 @@ fn configure_visuals(ctx: &egui::Context) {
 fn main() -> eframe::Result {
     let path = config_path();
     let app = SettingsApp::load(&path);
+    let icon = egui::IconData {
+        rgba: APP_ICON_RGBA.to_vec(),
+        width: 64,
+        height: 64,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([740.0, 620.0])
             .with_min_inner_size([640.0, 520.0])
+            .with_icon(icon)
             .with_title("HuXell Settings"),
         ..Default::default()
     };

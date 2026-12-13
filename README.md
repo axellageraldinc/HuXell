@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/huxell-banner.png" alt="HuXell — Linux Performance Overlay" width="100%" />
+</p>
+
 # HuXell
 
 > A lightweight, Frame-Generation-safe performance overlay for Linux (Wayland / KDE Plasma), written in Rust + a tiny read-only C Vulkan stopwatch layer.

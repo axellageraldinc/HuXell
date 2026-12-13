@@ -24,7 +24,9 @@ echo "==> Installing systemd user units..."
 install -Dm644 "$ROOT/systemd/huxell.service" "$HOME/.config/systemd/user/huxell.service"
 install -Dm644 "$ROOT/systemd/huxell-toggle.service" "$HOME/.config/systemd/user/huxell-toggle.service"
 
-echo "==> Installing desktop entry..."
+echo "==> Installing app icon and desktop entry..."
+install -Dm644 "$ROOT/assets/huxell-icon.png" \
+    "$HOME/.local/share/icons/hicolor/256x256/apps/huxell.png"
 mkdir -p "$HOME/.local/share/applications"
 cat <<EOF > "$HOME/.local/share/applications/huxell-settings.desktop"
 [Desktop Entry]
@@ -32,7 +34,7 @@ Type=Application
 Name=HuXell Settings
 Comment=Configure HuXell performance overlay
 Exec=$HOME/.local/bin/huxell-settings
-Icon=utilities-system-monitor
+Icon=huxell
 Categories=Utility;System;
 Terminal=false
 EOF
