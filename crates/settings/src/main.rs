@@ -874,34 +874,23 @@ fn apply_kde_shortcut(hotkey: &str) {
         ])
         .status();
 
-    // Update kglobalshortcutsrc if already registered so KGlobalAccel picks up the new binding
-    let accel = Path::new(&home).join(".config/kglobalshortcutsrc");
-    if let Ok(text) = std::fs::read_to_string(&accel) {
-        let mut changed = false;
-        let mut out = String::with_capacity(text.len() + 64);
-        for line in text.lines() {
-            if line.starts_with("Toggle HuXell=") {
-                out.push_str(&format!(
-                    "Toggle HuXell={hotkey},none,Toggle HuXell overlay\n"
-                ));
-                changed = true;
-            } else {
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-        if changed {
-            let _ = std::fs::write(&accel, out);
-        }
-    }
-
-    // Reload script in running KWin
+    // Unload old script and unregister the old in-memory KGlobalAccel binding so KWin
+    // registers the new hotkey immediately (without needing logout/re-login).
     let _ = std::process::Command::new("qdbus6")
         .args([
             "org.kde.KWin",
             "/Scripting",
             "org.kde.kwin.Scripting.unloadScript",
             "huxelltoggle",
+        ])
+        .status();
+    let _ = std::process::Command::new("qdbus6")
+        .args([
+            "org.kde.kglobalaccel",
+            "/kglobalaccel",
+            "org.kde.KGlobalAccel.unregister",
+            "kwin",
+            "Toggle HuXell",
         ])
         .status();
     let _ = std::process::Command::new("qdbus6")
@@ -915,9 +904,6 @@ fn apply_kde_shortcut(hotkey: &str) {
         .status();
     let _ = std::process::Command::new("qdbus6")
         .args(["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.start"])
-        .status();
-    let _ = std::process::Command::new("qdbus6")
-        .args(["org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
         .status();
 }
 
