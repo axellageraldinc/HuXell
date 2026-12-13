@@ -102,7 +102,7 @@ impl Renderer {
 
         let show_graph = plan.has_graph;
         let graph_h = if show_graph { 46.0 } else { 0.0 };
-        let graph_top_gap = if show_graph { 10.0 } else { 0.0 };
+        let graph_top_gap = if show_graph { 18.0 } else { 0.0 };
         let min_w = if show_graph { 200.0 } else { 130.0 };
 
         let content_w = (max_label_w + col_gap + max_val_w).max(min_w);
@@ -151,9 +151,11 @@ impl Renderer {
         }
 
         if show_graph {
-            let sy = (y + graph_top_gap * 0.4).round();
+            let mut graph_sep = Paint::default();
+            graph_sep.set_color(Color::from_rgba8(255, 255, 255, 50));
+            let sy = (y + graph_top_gap * 0.5).round();
             if let Some(rect) = Rect::from_xywh(pad_x, sy, inner_w, 1.0) {
-                pixmap.fill_rect(rect, &sep_paint, Transform::identity(), None);
+                pixmap.fill_rect(rect, &graph_sep, Transform::identity(), None);
             }
             let gy = y + graph_top_gap;
             draw_graph(&mut pixmap, pad_x, gy, inner_w, graph_h, graph_samples);
@@ -204,7 +206,7 @@ impl Renderer {
 
         let show_graph = plan.has_graph;
         let graph_h = if show_graph { 38.0 } else { 0.0 };
-        let graph_top_gap = if show_graph { 10.0 } else { 0.0 };
+        let graph_top_gap = if show_graph { 18.0 } else { 0.0 };
 
         // Bucket horizontal width to 64px increments so fluctuating numbers never cause
         // constant layer-shell resize glitches on KWin.
@@ -259,9 +261,9 @@ impl Renderer {
 
         // Full-width frametime graph below the metric row, spanning the entire overlay width
         if show_graph {
-            let sep_y = (pad_y + row_h + graph_top_gap * 0.45).round();
+            let sep_y = (pad_y + row_h + graph_top_gap * 0.5).round();
             let mut sep_paint = Paint::default();
-            sep_paint.set_color(Color::from_rgba8(255, 255, 255, 36));
+            sep_paint.set_color(Color::from_rgba8(255, 255, 255, 50));
             if let Some(rect) = Rect::from_xywh(pad_x, sep_y, inner_w, 1.0) {
                 pixmap.fill_rect(rect, &sep_paint, Transform::identity(), None);
             }
