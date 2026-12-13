@@ -35,6 +35,7 @@ Name=HuXell Settings
 Comment=Configure HuXell performance overlay
 Exec=$HOME/.local/bin/huxell-settings
 Icon=huxell
+StartupWMClass=huxell-settings
 Categories=Utility;System;
 Terminal=false
 EOF

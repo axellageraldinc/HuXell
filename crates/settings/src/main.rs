@@ -946,6 +946,7 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_app_id("huxell-settings")
             .with_inner_size([740.0, 620.0])
             .with_min_inner_size([640.0, 520.0])
             .with_icon(icon)
