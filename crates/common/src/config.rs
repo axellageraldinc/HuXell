@@ -88,9 +88,56 @@ pub struct Config {
     /// Global shortcut for `huxell-ctl toggle`, written into the KWin script.
     pub hotkey_toggle: String,
     pub poll_interval_ms: u64,
+    /// FPS/frametime text update interval. 0 = follow `poll_interval_ms`.
+    pub frame_stats_interval_ms: u64,
     pub graph_interval_ms: u64,
     pub frametime_graph_samples: usize,
     pub metrics: Vec<MetricEntry>,
+    pub telemetry: TelemetryConfig,
+}
+
+/// Ultra-lightweight per-session telemetry logging (all off by default).
+/// When enabled, writes `<path>/<session>_meta.json`, `<session>_metrics.csv`
+/// and `<session>_frametimes.csv`, all on the existing `poll_interval_ms` tick.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelemetryConfig {
+    pub enabled: bool,
+    /// Directory for the per-session files. `~` is expanded; created on demand.
+    pub path: String,
+    /// Row cadence in ms. 0 = one row per sensor poll tick. Minimum 250.
+    pub interval_ms: u64,
+    /// Write a header row when creating a new metrics file.
+    pub header: bool,
+    /// Also log raw per-frame `timestamp_ns,frametime_ms` rows.
+    pub log_raw_frametimes: bool,
+    /// Record synchronized screen video via `gpu-screen-recorder` during telemetry sessions.
+    pub record_video: bool,
+    /// Monitor/output passed to `gpu-screen-recorder -w` (e.g. `"DP-3"`, `"screen"`).
+    pub video_output: String,
+    /// Target recording framerate (`-f`).
+    pub video_fps: u32,
+    /// Video codec (`-k`, e.g. `"hevc"`, `"h264"`, `"av1"`).
+    pub video_codec: String,
+    /// Video quality preset (`-q`, e.g. `"very_high"`, `"ultra"`).
+    pub video_quality: String,
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        TelemetryConfig {
+            enabled: false,
+            path: "~/.local/state/huxell".to_string(),
+            interval_ms: 0,
+            header: true,
+            log_raw_frametimes: true,
+            record_video: false,
+            video_output: "DP-3".to_string(),
+            video_fps: 60,
+            video_codec: "hevc".to_string(),
+            video_quality: "very_high".to_string(),
+        }
+    }
 }
 
 impl Default for Config {
@@ -125,8 +172,10 @@ impl Default for Config {
             auto_show_on_game: true,
             hotkey_toggle: "Alt+F12".to_string(),
             poll_interval_ms: 250,
+            frame_stats_interval_ms: 0,
             graph_interval_ms: 100,
             frametime_graph_samples: 120,
+            telemetry: TelemetryConfig::default(),
             metrics: default_order
                 .into_iter()
                 .map(|id| MetricEntry {

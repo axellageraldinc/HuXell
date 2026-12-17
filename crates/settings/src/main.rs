@@ -829,6 +829,59 @@ impl eframe::App for SettingsApp {
                                     self.dirty = true;
                                 }
                                 ui.end_row();
+
+                                ui.label("Graph Refresh Rate");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(
+                                            &mut self.cfg.graph_interval_ms,
+                                            16..=2000,
+                                        )
+                                        .suffix(" ms"),
+                                    )
+                                    .changed()
+                                {
+                                    self.dirty = true;
+                                }
+                                ui.end_row();
+
+                                ui.label("FPS Text Rate");
+                                if ui
+                                    .add(
+                                        egui::Slider::new(
+                                            &mut self.cfg.frame_stats_interval_ms,
+                                            0..=2000,
+                                        )
+                                        .suffix(" ms (0 = poll rate)"),
+                                    )
+                                    .changed()
+                                {
+                                    self.dirty = true;
+                                }
+                                ui.end_row();
+
+                                ui.label("Telemetry CSV");
+                                if ui
+                                    .checkbox(&mut self.cfg.telemetry.enabled, "Log session telemetry")
+                                    .changed()
+                                {
+                                    self.dirty = true;
+                                }
+                                ui.end_row();
+
+                                ui.label("Record Video (GSR)");
+                                ui.add_enabled_ui(self.cfg.telemetry.enabled, |ui| {
+                                    if ui
+                                        .checkbox(
+                                            &mut self.cfg.telemetry.record_video,
+                                            "Record session video (requires Telemetry CSV)",
+                                        )
+                                        .changed()
+                                    {
+                                        self.dirty = true;
+                                    }
+                                });
+                                ui.end_row();
                             });
                     });
                 });

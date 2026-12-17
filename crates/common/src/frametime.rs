@@ -7,7 +7,26 @@ pub struct FrameStats {
     pub fps_current: f64,
     pub fps_avg: f64,
     pub fps_1pct_low: f64,
+    /// Mean FPS of the slowest 0.1% of frames (worst-case floor).
+    pub fps_0p1pct_low: f64,
     pub frametime_ms: f64,
+    /// Mean frametime over the window, ms.
+    pub ft_avg_ms: f64,
+    pub ft_min_ms: f64,
+    pub ft_max_ms: f64,
+    /// Median (p50), 95th / 99th / 99.9th percentile frametimes, ms.
+    pub ft_p50_ms: f64,
+    pub ft_p95_ms: f64,
+    pub ft_p99_ms: f64,
+    pub ft_p999_ms: f64,
+    pub ft_stddev_ms: f64,
+    /// Frames in the window.
+    pub frame_count: usize,
+    /// Stutter spikes: frametimes > 2x the window median.
+    pub spike_count: usize,
+    /// Spikes over absolute thresholds.
+    pub spike_gt33_count: usize,
+    pub spike_gt50_count: usize,
     /// Newest last, in ms. Length = number of samples in window.
     pub frametimes_ms: Vec<f64>,
 }
@@ -15,7 +34,7 @@ pub struct FrameStats {
 /// Compute stats from timestamps (ns, oldest first) observed at `now_ns`.
 /// `window_ns` is the averaging window (e.g. 2s). 1% low is the mean of the
 /// slowest 1% of frames (i.e., the longest frametimes, bottom 1% of FPS).
-pub fn compute(now_ns: u64, window_ns: u64, timestamps: &[u64]) -> FrameStats {
+pub fn compute(now_ns: u64, _window_ns: u64, timestamps: &[u64]) -> FrameStats {
     let mut stats = FrameStats::default();
     if timestamps.len() < 2 {
         return stats;
@@ -32,6 +51,7 @@ pub fn compute(now_ns: u64, window_ns: u64, timestamps: &[u64]) -> FrameStats {
         .collect();
     stats.frametime_ms = deltas[deltas.len() - 1];
     stats.frametimes_ms = deltas.clone();
+    stats.frame_count = deltas.len();
 
     // Current FPS: inverse of the most recent frametime, smoothed over last ~10 frames
     let recent = &deltas[deltas.len().saturating_sub(10)..];
@@ -41,16 +61,58 @@ pub fn compute(now_ns: u64, window_ns: u64, timestamps: &[u64]) -> FrameStats {
     // Average FPS over the whole window
     stats.fps_avg = (timestamps.len() - 1) as f64 / (span_ns as f64 / 1e9);
 
-    // 1% low: mean of the worst (longest) 1% of frametimes -> FPS equivalent.
-    // Use ceil so a 200-frame sample still counts its 2 worst frames.
-    let n = (deltas.len() as f64 * 0.01).ceil() as usize;
-    let n = n.max(1);
+    // Distribution stats from deltas sorted longest-first.
+    let n = deltas.len();
     let mut sorted = deltas.clone();
     sorted.sort_by(|a, b| b.partial_cmp(a).unwrap()); // longest first
-    let worst_mean: f64 = sorted[..n].iter().sum::<f64>() / n as f64;
-    stats.fps_1pct_low = if worst_mean > 0.0 { 1000.0 / worst_mean } else { 0.0 };
+
+    let worst_mean = |k: usize| -> f64 {
+        let k = k.max(1).min(n);
+        sorted[..k].iter().sum::<f64>() / k as f64
+    };
+    // 1% / 0.1% low: mean of the worst k% of frametimes -> FPS equivalent.
+    // Use ceil so a 200-frame sample still counts its 2 worst frames.
+    let n1 = (n as f64 * 0.01).ceil() as usize;
+    stats.fps_1pct_low = fps_from_mean(worst_mean(n1));
+    let n01 = (n as f64 * 0.001).ceil() as usize;
+    stats.fps_0p1pct_low = fps_from_mean(worst_mean(n01));
+
+    // Mean / min / max frametime
+    stats.ft_avg_ms = deltas.iter().sum::<f64>() / n as f64;
+    stats.ft_min_ms = sorted[n - 1];
+    stats.ft_max_ms = sorted[0];
+    stats.ft_stddev_ms = {
+        let mean = stats.ft_avg_ms;
+        let var = deltas.iter().map(|d| (d - mean) * (d - mean)).sum::<f64>() / n as f64;
+        var.sqrt()
+    };
+
+    // Percentiles from the longest-first sorted list: the k-th largest
+    // frametime is approximately the (100 - 100k/n)th percentile.
+    let pctl = |frac: f64| -> f64 {
+        let k = ((n as f64 * frac).ceil() as usize).clamp(1, n);
+        sorted[k - 1]
+    };
+    stats.ft_p50_ms = pctl(0.5);
+    stats.ft_p95_ms = pctl(0.05);
+    stats.ft_p99_ms = pctl(0.01);
+    stats.ft_p999_ms = pctl(0.001);
+
+    // Stutter spikes: frametimes > 2x the median, plus absolute thresholds
+    let median = stats.ft_p50_ms;
+    stats.spike_count = deltas.iter().filter(|d| **d > 2.0 * median).count();
+    stats.spike_gt33_count = deltas.iter().filter(|d| **d > 33.0).count();
+    stats.spike_gt50_count = deltas.iter().filter(|d| **d > 50.0).count();
 
     stats
+}
+
+fn fps_from_mean(mean_ms: f64) -> f64 {
+    if mean_ms > 0.0 {
+        1000.0 / mean_ms
+    } else {
+        0.0
+    }
 }
 
 /// True if no frame has been presented within `timeout_ns` (game closed/idle).

@@ -12,11 +12,28 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use huxell_common::config::{Config, Position};
-use huxell_common::{cpu::CpuReader, gpu::GpuReader, ram, shm, Telemetry};
+use huxell_common::{cpu::CpuReader, gpu::GpuReader, shm, Telemetry};
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 
 fn now_ns() -> u64 {
     shm::mono_now_ns()
+}
+
+/// Set by SIGTERM/SIGINT so the loop exits through Drop (flush + meta footer).
+static QUIT_SIGNAL: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_quit_signal(_: libc::c_int) {
+    QUIT_SIGNAL.store(true, Ordering::Relaxed);
+}
+
+fn install_signal_handlers() {
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = handle_quit_signal as libc::sighandler_t;
+        sa.sa_flags = libc::SA_SIGINFO;
+        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+    }
 }
 
 fn anchor_for(pos: Position) -> Anchor {
@@ -50,6 +67,7 @@ pub(crate) enum Visibility {
 }
 
 fn main() {
+    install_signal_handlers();
     let config_path = std::env::var("HUXELL_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
@@ -80,6 +98,9 @@ fn main() {
 
     let mut gpu = GpuReader::new();
     let mut cpu_reader = CpuReader::new();
+    let mut ram_reader = huxell_common::ram::RamReader::new();
+    let mut disk_reader = huxell_common::disk::DiskReader::new();
+    let mut logger = huxell_common::logger::TelemetryLogger::start(&cfg.telemetry, &cfg);
     let telemetry = Arc::new(Mutex::new(Telemetry::default()));
     let visibility = Arc::new(Mutex::new(Visibility::Auto));
     let shown_flag = Arc::new(AtomicBool::new(false));
@@ -139,6 +160,8 @@ fn main() {
     let mut shm_map: Option<shm::ShmMapping> = None;
     let mut frametime_history: Vec<f64> = Vec::new();
     let mut last_sensor_poll = Instant::now() - Duration::from_secs(10);
+    let mut last_frame_stats = Instant::now() - Duration::from_secs(10);
+    let mut last_graph = Instant::now() - Duration::from_secs(10);
     let mut game_active = false;
     let mut cached_renderer: Option<renderer::Renderer> = renderer::Renderer::new(cfg.font_size);
 
@@ -152,7 +175,7 @@ fn main() {
     let mut shown = false;
 
     loop {
-        if quit.load(Ordering::Relaxed) {
+        if quit.load(Ordering::Relaxed) || QUIT_SIGNAL.load(Ordering::Relaxed) {
             break;
         }
         let frame_start = Instant::now();
@@ -164,9 +187,35 @@ fn main() {
                 config_mtime = mtime;
                 if let Ok(new_cfg) = Config::load(&config_path) {
                     let auto_changed = new_cfg.auto_show_on_game != cfg.auto_show_on_game;
+                    let session_restart_needed = new_cfg.telemetry.path != cfg.telemetry.path
+                        || new_cfg.telemetry.enabled != cfg.telemetry.enabled;
+                    let video_toggle_only = !session_restart_needed
+                        && new_cfg.telemetry.record_video != cfg.telemetry.record_video;
+                    let video_params_changed = !session_restart_needed
+                        && new_cfg.telemetry.record_video
+                        && (new_cfg.telemetry.video_output != cfg.telemetry.video_output
+                            || new_cfg.telemetry.video_fps != cfg.telemetry.video_fps
+                            || new_cfg.telemetry.video_codec != cfg.telemetry.video_codec
+                            || new_cfg.telemetry.video_quality != cfg.telemetry.video_quality);
                     cfg = new_cfg;
                     if auto_changed {
                         *visibility.lock().unwrap() = Visibility::Auto;
+                    }
+                    if session_restart_needed {
+                        // Drop the old session (flushes CSV/meta and stops GSR) before starting a new one.
+                        logger = None;
+                        logger = huxell_common::logger::TelemetryLogger::start(&cfg.telemetry, &cfg);
+                    } else if video_params_changed {
+                        if let Some(ref mut l) = logger {
+                            let mut off = cfg.telemetry.clone();
+                            off.record_video = false;
+                            l.set_record_video(&off);
+                            l.set_record_video(&cfg.telemetry);
+                        }
+                    } else if video_toggle_only {
+                        if let Some(ref mut l) = logger {
+                            l.set_record_video(&cfg.telemetry);
+                        }
                     }
                 }
             }
@@ -180,16 +229,34 @@ fn main() {
             cached_renderer = renderer::Renderer::new(cfg.font_size);
         }
 
-        // Sensor polling (GPU/CPU/RAM at poll_interval_ms)
+        // Sensor polling (GPU/CPU/RAM/Disk at poll_interval_ms). Telemetry CSV
+        // rows are written on this same tick — no extra polls anywhere else.
         if last_sensor_poll.elapsed() >= Duration::from_millis(cfg.poll_interval_ms.max(50)) {
             last_sensor_poll = Instant::now();
+            let game_pid = if game_active {
+                shm_map.as_ref().map(|m| m.shm().active_pid).unwrap_or(0)
+            } else {
+                0
+            };
             let mut t = telemetry.lock().unwrap();
-            t.gpu = gpu.read();
+            t.gpu = gpu.read(game_pid);
             t.cpu = cpu_reader.read().ok();
-            t.ram = ram::read().ok();
+            t.ram = ram_reader.read().ok();
+            t.disk = if logger.is_some() {
+                disk_reader.read().ok()
+            } else {
+                None
+            };
+            if let Some(lg) = logger.as_mut() {
+                lg.poll(&t, game_pid, shm_map.as_ref().map(|m| m.shm()));
+            }
         }
 
-        // Frame stats from shared memory (real per-frame deltas)
+        // Frame stats from shared memory (real per-frame deltas).
+        // The idle/auto-show check runs every loop (one atomic load); the
+        // heavier stats computation is throttled: FPS/frametime text at
+        // `frame_stats_interval_ms` (0 = follow `poll_interval_ms`), graph
+        // history at `graph_interval_ms`. The C present hot path is untouched.
         {
             let mut t = telemetry.lock().unwrap();
             if shm_map.is_none() {
@@ -200,14 +267,29 @@ fn main() {
                     let shm_ref = map.shm();
                     let now = now_ns();
                     let window = 2_000_000_000u64;
-                    let ts = shm_ref.frames_in_window(now, window);
-                    let stats = huxell_common::frametime::compute(now, window, &ts);
-                    let idle = huxell_common::frametime::is_idle(shm_ref, now, 2_000_000_000);
+                    let idle = huxell_common::frametime::is_idle(shm_ref, now, window);
                     game_active = !idle;
+                    let fs_interval = if cfg.frame_stats_interval_ms > 0 {
+                        cfg.frame_stats_interval_ms
+                    } else {
+                        cfg.poll_interval_ms
+                    };
+                    let fs_due =
+                        last_frame_stats.elapsed() >= Duration::from_millis(fs_interval.max(50));
+                    let graph_due =
+                        last_graph.elapsed() >= Duration::from_millis(cfg.graph_interval_ms.max(50));
                     if idle {
                         t.frames = None;
                         frametime_history.clear();
-                    } else {
+                    } else if fs_due || graph_due {
+                        if fs_due {
+                            last_frame_stats = Instant::now();
+                        }
+                        if graph_due {
+                            last_graph = Instant::now();
+                        }
+                        let ts = shm_ref.frames_in_window(now, window);
+                        let stats = huxell_common::frametime::compute(now, window, &ts);
                         let max_samples = cfg.frametime_graph_samples.max(2);
                         let start = stats.frametimes_ms.len().saturating_sub(max_samples);
                         frametime_history.clear();
