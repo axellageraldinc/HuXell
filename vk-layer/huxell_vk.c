@@ -71,6 +71,9 @@ static void init_shm(void) {
         shm->pc_latency_us = 0;
         shm->write_idx = 0;
         shm->last_present_ns = 0;
+    } else if (__atomic_load_n(&shm->version, __ATOMIC_RELAXED) != SHM_VERSION) {
+        __atomic_store_n(&shm->pc_latency_us, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&shm->version, SHM_VERSION, __ATOMIC_RELEASE);
     }
     g_shm = shm;
 }
