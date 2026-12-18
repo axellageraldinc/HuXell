@@ -9,6 +9,8 @@ pub enum Category {
     Gpu,
     Cpu,
     Ram,
+    Rec,
+    Log,
 }
 
 #[derive(Debug, Clone)]
@@ -27,7 +29,7 @@ pub struct LayoutPlan {
 }
 
 impl LayoutPlan {
-    pub fn build(cfg: &Config, t: &Telemetry) -> Self {
+    pub fn build(cfg: &Config, t: &Telemetry, metrics_active: bool, video_active: bool) -> Self {
         let mut items = Vec::new();
         let mut has_graph = false;
         let has_game_frames = t.frames.is_some();
@@ -201,6 +203,20 @@ impl LayoutPlan {
                     }
                 }
             }
+        }
+
+        if video_active {
+            items.push(LayoutItem {
+                label: "●".into(),
+                value: "REC".into(),
+                category: Category::Rec,
+            });
+        } else if metrics_active {
+            items.push(LayoutItem {
+                label: "●".into(),
+                value: "LOG".into(),
+                category: Category::Log,
+            });
         }
 
         // Fallback so an enabled-but-empty HUD still renders something visible

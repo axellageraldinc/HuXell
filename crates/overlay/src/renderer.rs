@@ -13,6 +13,8 @@ fn category_label_color(cat: Category) -> Color {
         Category::Gpu => Color::from_rgba8(74, 222, 128, 255),   // emerald green
         Category::Cpu => Color::from_rgba8(96, 165, 250, 255),   // sky blue
         Category::Ram => Color::from_rgba8(192, 132, 252, 255),  // lavender purple
+        Category::Rec => Color::from_rgba8(248, 113, 113, 255),  // recording red
+        Category::Log => Color::from_rgba8(251, 191, 36, 255),   // logging amber
     }
 }
 

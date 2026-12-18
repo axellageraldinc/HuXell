@@ -861,12 +861,24 @@ impl eframe::App for SettingsApp {
                                 ui.end_row();
 
                                 ui.label("Telemetry CSV");
-                                if ui
-                                    .checkbox(&mut self.cfg.telemetry.enabled, "Log session telemetry")
-                                    .changed()
-                                {
-                                    self.dirty = true;
-                                }
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .checkbox(
+                                            &mut self.cfg.telemetry.enabled,
+                                            "Log session telemetry",
+                                        )
+                                        .changed()
+                                    {
+                                        self.dirty = true;
+                                    }
+                                    if ui
+                                        .button("Open Folder")
+                                        .on_hover_text("Open telemetry & video output folder")
+                                        .clicked()
+                                    {
+                                        open_telemetry_folder(&self.cfg.telemetry.path);
+                                    }
+                                });
                                 ui.end_row();
 
                                 ui.label("Record Video (GSR)");
@@ -891,6 +903,24 @@ impl eframe::App for SettingsApp {
             self.save();
         }
     }
+}
+
+/// Resolve the telemetry output directory (expanding `~` to `$HOME`, defaulting to
+/// `~/.local/state/huxell`), ensure it exists, and open it with `xdg-open` non-blocking.
+fn open_telemetry_folder(configured_path: &str) {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/axell".to_string());
+    let raw = configured_path.trim();
+    let dir = if raw.is_empty() {
+        format!("{home}/.local/state/huxell")
+    } else if raw == "~" {
+        home
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        format!("{home}/{rest}")
+    } else {
+        raw.to_string()
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
 }
 
 /// Register the KDE Plasma 6 global toggle shortcut via KWin script + systemd oneshot.

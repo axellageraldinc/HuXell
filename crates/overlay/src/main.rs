@@ -101,6 +101,8 @@ fn main() {
     let mut ram_reader = huxell_common::ram::RamReader::new();
     let mut disk_reader = huxell_common::disk::DiskReader::new();
     let mut logger = huxell_common::logger::TelemetryLogger::start(&cfg.telemetry, &cfg);
+    let mut prev_rec_state = recording_state(&logger, &cfg);
+    notify_recording_change((false, false), prev_rec_state);
     let telemetry = Arc::new(Mutex::new(Telemetry::default()));
     let visibility = Arc::new(Mutex::new(Visibility::Auto));
     let shown_flag = Arc::new(AtomicBool::new(false));
@@ -217,6 +219,9 @@ fn main() {
                             l.set_record_video(&cfg.telemetry);
                         }
                     }
+                    let curr_rec_state = recording_state(&logger, &cfg);
+                    notify_recording_change(prev_rec_state, curr_rec_state);
+                    prev_rec_state = curr_rec_state;
                 }
             }
         }
@@ -338,7 +343,8 @@ fn main() {
         // Render + present
         if shown {
             let t = telemetry.lock().unwrap().clone();
-            let plan = layout::LayoutPlan::build(&cfg, &t);
+            let (metrics_active, video_active) = prev_rec_state;
+            let plan = layout::LayoutPlan::build(&cfg, &t, metrics_active, video_active);
             if let Some(r) = &cached_renderer {
                 let pixmap = r.render(
                     &plan,
@@ -363,7 +369,53 @@ fn main() {
         }
     }
 
+    notify_recording_change(prev_rec_state, (false, false));
     wl.hide();
     wl.roundtrip();
     eprintln!("huxell: overlay stopped");
+}
+
+fn recording_state(
+    logger: &Option<huxell_common::logger::TelemetryLogger>,
+    cfg: &Config,
+) -> (bool, bool) {
+    let metrics = logger.is_some();
+    let video = metrics && cfg.telemetry.record_video;
+    (metrics, video)
+}
+
+fn notify_recording_change(prev: (bool, bool), curr: (bool, bool)) {
+    if prev == curr {
+        return;
+    }
+    let (pm, pv) = prev;
+    let (cm, cv) = curr;
+
+    let m_start = !pm && cm;
+    let v_start = !pv && cv;
+    if m_start || v_start {
+        let (title, body) = match (m_start, v_start) {
+            (true, true) => ("HuXell Recording Started", "Metrics CSV & Video recording active"),
+            (true, false) => ("HuXell Metrics Started", "Metrics CSV logging active"),
+            (false, true) => ("HuXell Video Started", "Video recording active"),
+            (false, false) => unreachable!(),
+        };
+        let _ = std::process::Command::new("notify-send")
+            .args(["-a", "HuXell", "-t", "2500", title, body])
+            .spawn();
+    }
+
+    let m_stop = pm && !cm;
+    let v_stop = pv && !cv;
+    if m_stop || v_stop {
+        let (title, body) = match (m_stop, v_stop) {
+            (true, true) => ("HuXell Recording Stopped", "Metrics CSV & Video recording saved"),
+            (true, false) => ("HuXell Metrics Stopped", "Metrics CSV logging saved"),
+            (false, true) => ("HuXell Video Stopped", "Video recording saved"),
+            (false, false) => unreachable!(),
+        };
+        let _ = std::process::Command::new("notify-send")
+            .args(["-a", "HuXell", "-t", "2500", title, body])
+            .spawn();
+    }
 }
