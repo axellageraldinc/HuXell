@@ -1034,6 +1034,15 @@ fn apply_kde_shortcut(
         .status();
     let _ = std::process::Command::new("qdbus6")
         .args([
+            "org.kde.kglobalaccel",
+            "/kglobalaccel",
+            "org.kde.KGlobalAccel.unregister",
+            "kwin",
+            action_title,
+        ])
+        .status();
+    let _ = std::process::Command::new("qdbus6")
+        .args([
             "org.kde.KWin",
             "/Scripting",
             "org.kde.kwin.Scripting.loadScript",
