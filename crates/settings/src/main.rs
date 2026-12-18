@@ -950,11 +950,16 @@ impl SettingsApp {
 }
 
 fn open_telemetry_folder(configured_path: &str) {
-    let dir = if configured_path.trim().is_empty() {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-        PathBuf::from(home).join("HuXell-Telemetry")
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let trimmed = configured_path.trim();
+    let dir = if trimmed.is_empty() {
+        PathBuf::from(&home).join(".local/state/huxell")
+    } else if trimmed == "~" {
+        PathBuf::from(&home)
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        PathBuf::from(&home).join(rest)
     } else {
-        PathBuf::from(configured_path)
+        PathBuf::from(trimmed)
     };
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
