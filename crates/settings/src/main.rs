@@ -1,46 +1,117 @@
-//! huxell-settings: modern egui configurator for ~/.config/huxell/config.toml.
-//! Features live-reloading config, daemon status + Show/Hide controls, visual 3x2
-//! anchor grid, and click-to-record global hotkey for KDE Plasma 6.
+//! huxell-settings: minimal, clean configuration UI for HuXell.
 
+use eframe::egui::{self, Color32, Margin, RichText, Rounding, Stroke, Vec2};
+use huxell_common::config::{Config, MetricEntry, MetricId, Orientation, Position};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, Margin, RichText, Rounding, Stroke, Vec2};
-use huxell_common::config::{Config, MetricEntry, MetricId, Orientation, Position};
-
 const SOCKET_PATH: &str = "/tmp/huxell.sock";
 const APP_ICON_RGBA: &[u8] = include_bytes!("../../../assets/huxell-icon-64.rgba");
 
-fn config_path() -> PathBuf {
-    let mut p = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let mut h = PathBuf::from(
-                std::env::var("HOME").unwrap_or_else(|_| "/home/axell".to_string()),
-            );
-            h.push(".config");
-            h
-        });
-    p.push("huxell/config.toml");
-    p
+fn detect_connected_outputs() -> Vec<String> {
+    let mut outputs = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("card") || !name.contains('-') {
+                continue;
+            }
+            if let Ok(status) = std::fs::read_to_string(entry.path().join("status")) {
+                if status.trim() == "connected" {
+                    if let Some((_, output)) = name.split_once('-') {
+                        outputs.push(output.to_string());
+                    }
+                }
+            }
+        }
+    }
+    outputs.sort();
+    outputs.dedup();
+    outputs
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+fn status_dot(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.0, color);
+}
+
+fn arrow_button(ui: &mut egui::Ui, enabled: bool, up: bool) -> egui::Response {
+    let resp = ui.add_enabled(enabled, egui::Button::new("").min_size(Vec2::new(26.0, 22.0)));
+    let c = resp.rect.center();
+    let color = if enabled { TEXT_PRIMARY } else { TEXT_MUTED };
+    let dx = 4.0;
+    let dy = 3.0;
+    let pts = if up {
+        vec![
+            egui::pos2(c.x, c.y - dy),
+            egui::pos2(c.x - dx, c.y + dy),
+            egui::pos2(c.x + dx, c.y + dy),
+        ]
+    } else {
+        vec![
+            egui::pos2(c.x - dx, c.y - dy),
+            egui::pos2(c.x + dx, c.y - dy),
+            egui::pos2(c.x, c.y + dy),
+        ]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+    resp
+}
+
+// Calm neutral dark palette + one muted slate-blue accent
+const BG_MAIN: Color32 = Color32::from_rgb(20, 21, 24);
+const BG_SURFACE: Color32 = Color32::from_rgb(27, 29, 34);
+const BG_ELEVATED: Color32 = Color32::from_rgb(35, 38, 45);
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(43, 47, 56);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(230, 232, 236);
+const TEXT_SECONDARY: Color32 = Color32::from_rgb(154, 160, 172);
+const TEXT_MUTED: Color32 = Color32::from_rgb(107, 114, 128);
+const ACCENT: Color32 = Color32::from_rgb(91, 141, 239);
+const ACCENT_SOFT: Color32 = Color32::from_rgb(38, 52, 78);
+const STATUS_OK: Color32 = Color32::from_rgb(94, 179, 134);
+const STATUS_REC: Color32 = Color32::from_rgb(214, 98, 98);
+
+fn config_path() -> PathBuf {
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+            PathBuf::from(home).join(".config")
+        });
+    base.join("huxell").join("config.toml")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DaemonState {
-    NotRunning,
-    Hidden,
+    Stopped,
     Shown,
+    Hidden,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Overlay,
+    Metrics,
+    Recording,
+    Hotkeys,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HotkeyTarget {
+    Overlay,
+    Telemetry,
 }
 
 fn send_ctl(cmd: &str) -> Option<String> {
-    let mut stream = UnixStream::connect(SOCKET_PATH).ok()?;
-    stream.set_read_timeout(Some(Duration::from_millis(250))).ok();
-    stream.set_write_timeout(Some(Duration::from_millis(250))).ok();
-    stream.write_all(format!("{cmd}\n").as_bytes()).ok()?;
+    let mut s = UnixStream::connect(SOCKET_PATH).ok()?;
+    s.set_read_timeout(Some(Duration::from_millis(200))).ok();
+    s.write_all(format!("{cmd}\n").as_bytes()).ok()?;
+    let mut reader = BufReader::new(s);
     let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).ok()?;
+    let _ = reader.read_line(&mut line);
     Some(line.trim().to_string())
 }
 
@@ -48,127 +119,111 @@ fn query_daemon() -> DaemonState {
     match send_ctl("status").as_deref() {
         Some("shown") => DaemonState::Shown,
         Some("hidden") => DaemonState::Hidden,
-        _ => DaemonState::NotRunning,
+        _ => DaemonState::Stopped,
     }
 }
 
 fn start_daemon() {
-    let ok = std::process::Command::new("systemctl")
+    let status = std::process::Command::new("systemctl")
         .args(["--user", "start", "huxell.service"])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !ok {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/axell".to_string());
-        let bin = Path::new(&home).join(".local/bin/huxell-overlay");
-        let _ = std::process::Command::new(bin)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        .status();
+    if status.map(|s| s.success()).unwrap_or(false) {
+        return;
     }
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("huxell")))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from("huxell"));
+    let _ = std::process::Command::new(exe).spawn();
 }
 
 fn ensure_all_metrics(cfg: &mut Config) {
-    for &(id, _) in MetricId::ALL {
-        if !cfg.metrics.iter().any(|m| m.id == id) {
-            cfg.metrics.push(MetricEntry { id, enabled: false });
+    for (id, _) in MetricId::ALL {
+        if !cfg.metrics.iter().any(|m| m.id == *id) {
+            cfg.metrics.push(MetricEntry {
+                id: *id,
+                enabled: false,
+            });
         }
-    }
-}
-
-fn metric_dot_color(id: MetricId) -> Color32 {
-    match id {
-        MetricId::FpsCurrent
-        | MetricId::FpsAvg
-        | MetricId::Fps1PercentLow
-        | MetricId::FrametimeMs
-        | MetricId::FrametimeGraph => Color32::from_rgb(251, 191, 36),
-        MetricId::GpuUtil
-        | MetricId::GpuCoreClock
-        | MetricId::GpuMemClock
-        | MetricId::GpuTemp
-        | MetricId::GpuPower
-        | MetricId::GpuVram => Color32::from_rgb(74, 222, 128),
-        MetricId::CpuUtil | MetricId::CpuClocks | MetricId::CpuTemp | MetricId::CpuPower => {
-            Color32::from_rgb(96, 165, 250)
-        }
-        MetricId::RamUsage => Color32::from_rgb(192, 132, 252),
     }
 }
 
 fn key_to_kde_name(key: egui::Key) -> Option<&'static str> {
     use egui::Key;
-    match key {
-        Key::F1 => Some("F1"),
-        Key::F2 => Some("F2"),
-        Key::F3 => Some("F3"),
-        Key::F4 => Some("F4"),
-        Key::F5 => Some("F5"),
-        Key::F6 => Some("F6"),
-        Key::F7 => Some("F7"),
-        Key::F8 => Some("F8"),
-        Key::F9 => Some("F9"),
-        Key::F10 => Some("F10"),
-        Key::F11 => Some("F11"),
-        Key::F12 => Some("F12"),
-        Key::A => Some("A"),
-        Key::B => Some("B"),
-        Key::C => Some("C"),
-        Key::D => Some("D"),
-        Key::E => Some("E"),
-        Key::F => Some("F"),
-        Key::G => Some("G"),
-        Key::H => Some("H"),
-        Key::I => Some("I"),
-        Key::J => Some("J"),
-        Key::K => Some("K"),
-        Key::L => Some("L"),
-        Key::M => Some("M"),
-        Key::N => Some("N"),
-        Key::O => Some("O"),
-        Key::P => Some("P"),
-        Key::Q => Some("Q"),
-        Key::R => Some("R"),
-        Key::S => Some("S"),
-        Key::T => Some("T"),
-        Key::U => Some("U"),
-        Key::V => Some("V"),
-        Key::W => Some("W"),
-        Key::X => Some("X"),
-        Key::Y => Some("Y"),
-        Key::Z => Some("Z"),
-        Key::Num0 => Some("0"),
-        Key::Num1 => Some("1"),
-        Key::Num2 => Some("2"),
-        Key::Num3 => Some("3"),
-        Key::Num4 => Some("4"),
-        Key::Num5 => Some("5"),
-        Key::Num6 => Some("6"),
-        Key::Num7 => Some("7"),
-        Key::Num8 => Some("8"),
-        Key::Num9 => Some("9"),
-        Key::Backslash => Some("\\"),
-        Key::Slash => Some("/"),
-        Key::Backtick => Some("`"),
-        Key::Minus => Some("-"),
-        Key::Equals => Some("="),
-        Key::OpenBracket => Some("["),
-        Key::CloseBracket => Some("]"),
-        Key::Semicolon => Some(";"),
-        Key::Quote => Some("'"),
-        Key::Comma => Some(","),
-        Key::Period => Some("."),
-        Key::Insert => Some("Ins"),
-        Key::Delete => Some("Del"),
-        Key::Home => Some("Home"),
-        Key::End => Some("End"),
-        Key::PageUp => Some("PgUp"),
-        Key::PageDown => Some("PgDown"),
-        Key::Space => Some("Space"),
-        Key::Tab => Some("Tab"),
-        _ => None,
-    }
+    Some(match key {
+        Key::A => "A",
+        Key::B => "B",
+        Key::C => "C",
+        Key::D => "D",
+        Key::E => "E",
+        Key::F => "F",
+        Key::G => "G",
+        Key::H => "H",
+        Key::I => "I",
+        Key::J => "J",
+        Key::K => "K",
+        Key::L => "L",
+        Key::M => "M",
+        Key::N => "N",
+        Key::O => "O",
+        Key::P => "P",
+        Key::Q => "Q",
+        Key::R => "R",
+        Key::S => "S",
+        Key::T => "T",
+        Key::U => "U",
+        Key::V => "V",
+        Key::W => "W",
+        Key::X => "X",
+        Key::Y => "Y",
+        Key::Z => "Z",
+        Key::Num0 => "0",
+        Key::Num1 => "1",
+        Key::Num2 => "2",
+        Key::Num3 => "3",
+        Key::Num4 => "4",
+        Key::Num5 => "5",
+        Key::Num6 => "6",
+        Key::Num7 => "7",
+        Key::Num8 => "8",
+        Key::Num9 => "9",
+        Key::F1 => "F1",
+        Key::F2 => "F2",
+        Key::F3 => "F3",
+        Key::F4 => "F4",
+        Key::F5 => "F5",
+        Key::F6 => "F6",
+        Key::F7 => "F7",
+        Key::F8 => "F8",
+        Key::F9 => "F9",
+        Key::F10 => "F10",
+        Key::F11 => "F11",
+        Key::F12 => "F12",
+        Key::Space => "Space",
+        Key::Tab => "Tab",
+        Key::Enter => "Return",
+        Key::Backspace => "Backspace",
+        Key::Delete => "Delete",
+        Key::Insert => "Insert",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::PageUp => "PageUp",
+        Key::PageDown => "PageDown",
+        Key::Minus => "-",
+        Key::Plus => "+",
+        Key::Equals => "=",
+        Key::OpenBracket => "[",
+        Key::CloseBracket => "]",
+        Key::Backslash => "\\",
+        Key::Semicolon => ";",
+        Key::Quote => "'",
+        Key::Comma => ",",
+        Key::Period => ".",
+        Key::Slash => "/",
+        Key::Backtick => "`",
+        _ => return None,
+    })
 }
 
 fn format_kde_shortcut(mods: egui::Modifiers, key: egui::Key) -> Option<String> {
@@ -183,7 +238,7 @@ fn format_kde_shortcut(mods: egui::Modifiers, key: egui::Key) -> Option<String> 
     if mods.shift {
         parts.push("Shift");
     }
-    if mods.mac_cmd || mods.command && !mods.ctrl {
+    if mods.command || mods.mac_cmd {
         parts.push("Meta");
     }
     parts.push(key_name);
@@ -193,13 +248,15 @@ fn format_kde_shortcut(mods: egui::Modifiers, key: egui::Key) -> Option<String> 
 struct SettingsApp {
     cfg: Config,
     path: PathBuf,
+    tab: Tab,
     dirty: bool,
-    hotkey_dirty: bool,
-    recording_hotkey: bool,
+    overlay_hotkey_dirty: bool,
+    telemetry_hotkey_dirty: bool,
+    recording_hotkey: Option<HotkeyTarget>,
     daemon_state: DaemonState,
     last_status_poll: Instant,
     toast: Option<(String, Instant)>,
-    logo_tex: Option<egui::TextureHandle>,
+    available_outputs: Vec<String>,
 }
 
 impl SettingsApp {
@@ -209,13 +266,15 @@ impl SettingsApp {
         SettingsApp {
             cfg,
             path: path.to_path_buf(),
+            tab: Tab::Overlay,
             dirty: false,
-            hotkey_dirty: false,
-            recording_hotkey: false,
+            overlay_hotkey_dirty: false,
+            telemetry_hotkey_dirty: false,
+            recording_hotkey: None,
             daemon_state: query_daemon(),
             last_status_poll: Instant::now(),
             toast: None,
-            logo_tex: None,
+            available_outputs: detect_connected_outputs(),
         }
     }
 
@@ -223,89 +282,107 @@ impl SettingsApp {
         self.toast = Some((msg.into(), Instant::now()));
     }
 
-    fn save(&mut self) {
+    fn save_config(&mut self) {
         if let Err(e) = self.cfg.save(&self.path) {
             self.set_toast(format!("Save failed: {e}"));
-        } else {
-            self.dirty = false;
-            if self.hotkey_dirty {
-                self.hotkey_dirty = false;
-                apply_kde_shortcut(&self.cfg.hotkey_toggle);
-                self.set_toast(format!("Shortcut {} applied", self.cfg.hotkey_toggle));
-            }
+            return;
         }
+        self.dirty = false;
+        if self.overlay_hotkey_dirty {
+            apply_kde_shortcut(
+                "huxelltoggle",
+                "HuXell Toggle",
+                "Global hotkey to toggle HuXell overlay",
+                "Toggle HuXell",
+                "huxell-toggle.service",
+                &self.cfg.hotkey_toggle,
+            );
+            self.overlay_hotkey_dirty = false;
+        }
+        if self.telemetry_hotkey_dirty {
+            apply_kde_shortcut(
+                "huxelltelemetry",
+                "HuXell Telemetry Toggle",
+                "Global hotkey to toggle HuXell telemetry recording",
+                "Toggle HuXell Telemetry",
+                "huxell-telemetry-toggle.service",
+                &self.cfg.hotkey_telemetry,
+            );
+            self.telemetry_hotkey_dirty = false;
+        }
+        self.set_toast("Saved");
     }
-}
-
-/// Vector-painted Up/Down chevron button (never depends on Unicode font glyphs).
-fn arrow_button(ui: &mut egui::Ui, up: bool, enabled: bool) -> bool {
-    let size = Vec2::new(22.0, 20.0);
-    let sense = if enabled {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let fill = if !enabled {
-        Color32::from_rgb(28, 32, 42)
-    } else if resp.is_pointer_button_down_on() {
-        Color32::from_rgb(58, 66, 86)
-    } else if resp.hovered() {
-        Color32::from_rgb(46, 53, 70)
-    } else {
-        Color32::from_rgb(35, 40, 54)
-    };
-    let stroke_col = if enabled {
-        Color32::from_rgb(210, 218, 232)
-    } else {
-        Color32::from_rgb(80, 88, 105)
-    };
-    ui.painter().rect_filled(rect, Rounding::same(5.0), fill);
-    let c = rect.center();
-    let dx = 4.0_f32;
-    let dy = 2.5_f32;
-    let pts = if up {
-        [
-            egui::pos2(c.x - dx, c.y + dy),
-            egui::pos2(c.x, c.y - dy),
-            egui::pos2(c.x + dx, c.y + dy),
-        ]
-    } else {
-        [
-            egui::pos2(c.x - dx, c.y - dy),
-            egui::pos2(c.x, c.y + dy),
-            egui::pos2(c.x + dx, c.y - dy),
-        ]
-    };
-    ui.painter()
-        .line_segment([pts[0], pts[1]], Stroke::new(1.6_f32, stroke_col));
-    ui.painter()
-        .line_segment([pts[1], pts[2]], Stroke::new(1.6_f32, stroke_col));
-    enabled && resp.clicked()
 }
 
 fn card_frame() -> egui::Frame {
     egui::Frame::none()
-        .fill(Color32::from_rgb(24, 27, 36))
-        .stroke(Stroke::new(1.0, Color32::from_rgb(44, 50, 66)))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(Margin::same(14.0))
+        .fill(BG_SURFACE)
+        .rounding(Rounding::same(8.0))
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .inner_margin(Margin::same(16.0))
+}
+
+fn section_title(ui: &mut egui::Ui, title: &str, subtitle: Option<&str>) {
+    ui.label(RichText::new(title).size(15.0).strong().color(TEXT_PRIMARY));
+    if let Some(sub) = subtitle {
+        ui.label(RichText::new(sub).size(12.0).color(TEXT_SECONDARY));
+    }
+    ui.add_space(10.0);
+}
+
+fn segmented_choice<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    current: &mut T,
+    options: &[(T, &str)],
+) -> bool {
+    let mut changed = false;
+    egui::Frame::none()
+        .fill(BG_MAIN)
+        .rounding(Rounding::same(6.0))
+        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+        .inner_margin(Margin::same(3.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (val, label) in options {
+                    let selected = *current == *val;
+                    let fill = if selected { ACCENT_SOFT } else { Color32::TRANSPARENT };
+                    let stroke = if selected {
+                        Stroke::new(1.0_f32, ACCENT)
+                    } else {
+                        Stroke::NONE
+                    };
+                    let text_col = if selected { TEXT_PRIMARY } else { TEXT_SECONDARY };
+                    let btn = egui::Button::new(RichText::new(*label).size(12.5).color(text_col))
+                        .fill(fill)
+                        .stroke(stroke)
+                        .rounding(Rounding::same(4.0))
+                        .min_size(Vec2::new(0.0, 28.0));
+                    if ui.add(btn).clicked() && !selected {
+                        *current = *val;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
 }
 
 impl eframe::App for SettingsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Poll daemon status every 800ms
-        if self.last_status_poll.elapsed() >= Duration::from_millis(800) {
+        if self.last_status_poll.elapsed() > Duration::from_secs(2) {
             self.daemon_state = query_daemon();
             self.last_status_poll = Instant::now();
         }
-        ctx.request_repaint_after(Duration::from_millis(500));
+        if let Some((_, t)) = self.toast {
+            if t.elapsed() > Duration::from_secs(3) {
+                self.toast = None;
+            }
+        }
 
-        // Capture keystrokes while in "Record Hotkey" mode
-        if self.recording_hotkey {
-            let mut captured: Option<String> = None;
-            let mut cancel = false;
-            ctx.input(|i| {
+        // Capture hotkey press when listening
+        if let Some(target) = self.recording_hotkey {
+            let captured = ctx.input(|i| {
                 for ev in &i.events {
                     if let egui::Event::Key {
                         key,
@@ -315,644 +392,610 @@ impl eframe::App for SettingsApp {
                     } = ev
                     {
                         if *key == egui::Key::Escape {
-                            cancel = true;
-                            break;
+                            return Some(None);
                         }
-                        if let Some(combo) = format_kde_shortcut(*modifiers, *key) {
-                            captured = Some(combo);
-                            break;
+                        if let Some(s) = format_kde_shortcut(*modifiers, *key) {
+                            return Some(Some(s));
                         }
                     }
                 }
+                None
             });
-            if cancel {
-                self.recording_hotkey = false;
-            } else if let Some(combo) = captured {
-                self.cfg.hotkey_toggle = combo;
-                self.recording_hotkey = false;
-                self.dirty = true;
-                self.hotkey_dirty = true;
-            }
-        }
-
-        // Lazily upload the embedded 64x64 HuXell logo texture for the header
-        if self.logo_tex.is_none() {
-            let img = egui::ColorImage::from_rgba_unmultiplied([64, 64], APP_ICON_RGBA);
-            self.logo_tex = Some(ctx.load_texture(
-                "huxell-logo",
-                img,
-                egui::TextureOptions::LINEAR,
-            ));
-        }
-
-        // Top bar: logo, title, live status pill, Show/Hide button, Reset
-        egui::TopBottomPanel::top("header")
-            .frame(
-                egui::Frame::none()
-                    .fill(Color32::from_rgb(18, 21, 28))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(38, 43, 58)))
-                    .inner_margin(Margin::symmetric(16.0, 12.0)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some(tex) = &self.logo_tex {
-                        ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(26.0)));
-                        ui.add_space(4.0);
+            if let Some(result) = captured {
+                if let Some(s) = result {
+                    match target {
+                        HotkeyTarget::Overlay => {
+                            self.cfg.hotkey_toggle = s;
+                            self.overlay_hotkey_dirty = true;
+                        }
+                        HotkeyTarget::Telemetry => {
+                            self.cfg.hotkey_telemetry = s;
+                            self.telemetry_hotkey_dirty = true;
+                        }
                     }
-                    ui.label(
-                        RichText::new("HuXell")
-                            .size(20.0)
-                            .strong()
-                            .color(Color32::from_rgb(240, 244, 250)),
-                    );
-                    ui.add_space(10.0);
-
-                    let (dot_col, status_txt) = match self.daemon_state {
-                        DaemonState::Shown => (Color32::from_rgb(74, 222, 128), "Visible"),
-                        DaemonState::Hidden => (Color32::from_rgb(250, 204, 21), "Running (Hidden)"),
-                        DaemonState::NotRunning => (Color32::from_rgb(248, 113, 113), "Not Running"),
-                    };
-                    egui::Frame::none()
-                        .fill(Color32::from_rgb(28, 33, 45))
-                        .rounding(Rounding::same(12.0))
-                        .inner_margin(Margin::symmetric(10.0, 4.0))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let (rect, _) = ui.allocate_exact_size(
-                                    Vec2::splat(8.0),
-                                    egui::Sense::hover(),
-                                );
-                                ui.painter().circle_filled(rect.center(), 4.0, dot_col);
-                                ui.label(RichText::new(status_txt).size(12.5).color(dot_col));
-                            });
-                        });
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Reset Defaults").clicked() {
-                            self.cfg = Config::default();
-                            ensure_all_metrics(&mut self.cfg);
-                            self.dirty = true;
-                            self.hotkey_dirty = true;
-                            self.set_toast("Reset to defaults");
-                        }
-
-                        match self.daemon_state {
-                            DaemonState::NotRunning => {
-                                if ui
-                                    .button(
-                                        RichText::new("Start Overlay")
-                                            .strong()
-                                            .color(Color32::from_rgb(134, 239, 172)),
-                                    )
-                                    .clicked()
-                                {
-                                    start_daemon();
-                                    self.set_toast("Starting HuXell daemon...");
-                                }
-                            }
-                            DaemonState::Hidden => {
-                                if ui
-                                    .button(
-                                        RichText::new("Show Overlay")
-                                            .strong()
-                                            .color(Color32::from_rgb(134, 239, 172)),
-                                    )
-                                    .clicked()
-                                {
-                                    send_ctl("show");
-                                    self.daemon_state = DaemonState::Shown;
-                                }
-                            }
-                            DaemonState::Shown => {
-                                if ui
-                                    .button(
-                                        RichText::new("Hide Overlay")
-                                            .strong()
-                                            .color(Color32::from_rgb(250, 204, 21)),
-                                    )
-                                    .clicked()
-                                {
-                                    send_ctl("hide");
-                                    self.daemon_state = DaemonState::Hidden;
-                                }
-                            }
-                        }
-                    });
-                });
-            });
-
-        // Bottom toast bar (if active within last 4s)
-        if let Some((msg, when)) = &self.toast {
-            if when.elapsed() < Duration::from_secs(4) {
-                egui::TopBottomPanel::bottom("toast")
-                    .frame(
-                        egui::Frame::none()
-                            .fill(Color32::from_rgb(22, 34, 30))
-                            .inner_margin(Margin::symmetric(16.0, 6.0)),
-                    )
-                    .show(ctx, |ui| {
-                        ui.label(
-                            RichText::new(msg)
-                                .size(12.5)
-                                .color(Color32::from_rgb(134, 239, 172)),
-                        );
-                    });
+                    self.dirty = true;
+                }
+                self.recording_hotkey = None;
             }
         }
 
-        // Left sidebar: Metrics toggle & reorder
-        egui::SidePanel::left("metrics_panel")
+        // Left Sidebar
+        egui::SidePanel::left("sidebar")
             .resizable(false)
-            .exact_width(250.0)
+            .exact_width(180.0)
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(16, 19, 25))
-                    .inner_margin(Margin::same(14.0)),
+                    .fill(BG_SURFACE)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .inner_margin(Margin::symmetric(12.0, 16.0)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Metrics").size(15.5).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Minimal").clicked() {
-                            for m in &mut self.cfg.metrics {
-                                m.enabled = matches!(
-                                    m.id,
-                                    MetricId::FpsCurrent
-                                        | MetricId::FrametimeMs
-                                        | MetricId::GpuUtil
-                                        | MetricId::GpuTemp
-                                        | MetricId::CpuUtil
-                                        | MetricId::CpuTemp
-                                        | MetricId::RamUsage
-                                );
+                    ui.label(RichText::new("HuXell").size(18.0).strong().color(TEXT_PRIMARY));
+                    ui.label(
+                        RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            .size(11.0)
+                            .color(TEXT_MUTED),
+                    );
+                });
+                ui.label(RichText::new("Overlay & Telemetry").size(11.5).color(TEXT_MUTED));
+                ui.add_space(18.0);
+
+                let nav_items = [
+                    (Tab::Overlay, "Overlay"),
+                    (Tab::Metrics, "Metrics"),
+                    (Tab::Recording, "Recording"),
+                    (Tab::Hotkeys, "Hotkeys"),
+                ];
+
+                for (tab, label) in nav_items {
+                    let selected = self.tab == tab;
+                    let fill = if selected { ACCENT_SOFT } else { Color32::TRANSPARENT };
+                    let stroke = if selected {
+                        Stroke::new(1.0_f32, ACCENT)
+                    } else {
+                        Stroke::NONE
+                    };
+                    let text_col = if selected { TEXT_PRIMARY } else { TEXT_SECONDARY };
+                    let btn = egui::Button::new(RichText::new(label).size(13.5).color(text_col))
+                        .fill(fill)
+                        .stroke(stroke)
+                        .rounding(Rounding::same(6.0))
+                        .min_size(Vec2::new(ui.available_width(), 34.0));
+                    if ui.add(btn).clicked() {
+                        self.tab = tab;
+                    }
+                    ui.add_space(4.0);
+                }
+
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.add_space(4.0);
+                    match self.daemon_state {
+                        DaemonState::Stopped => {
+                            if ui
+                                .add(
+                                    egui::Button::new("Start Overlay")
+                                        .min_size(Vec2::new(ui.available_width(), 30.0)),
+                                )
+                                .clicked()
+                            {
+                                start_daemon();
+                                std::thread::sleep(Duration::from_millis(250));
+                                self.daemon_state = query_daemon();
                             }
-                            self.dirty = true;
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Overlay: Stopped").size(11.5).color(TEXT_MUTED));
                         }
-                        if ui.small_button("All").clicked() {
-                            for m in &mut self.cfg.metrics {
-                                m.enabled = true;
-                            }
-                            self.dirty = true;
+                        DaemonState::Shown | DaemonState::Hidden => {
+                            let label = if self.daemon_state == DaemonState::Shown {
+                                "Overlay: Visible"
+                            } else {
+                                "Overlay: Hidden"
+                            };
+                            ui.horizontal(|ui| {
+                                status_dot(ui, STATUS_OK);
+                                ui.label(RichText::new(label).size(11.5).color(TEXT_SECONDARY));
+                            });
+                        }
+                    }
+                });
+            });
+
+        // Bottom Bar (Save / Status)
+        egui::TopBottomPanel::bottom("footer")
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_SURFACE)
+                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                    .inner_margin(Margin::symmetric(20.0, 10.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some((msg, _)) = &self.toast {
+                        ui.label(RichText::new(msg).size(12.5).color(STATUS_OK));
+                    } else if self.dirty {
+                        ui.label(
+                            RichText::new("Unsaved changes")
+                                .size(12.5)
+                                .color(TEXT_SECONDARY),
+                        );
+                    } else {
+                        ui.label(RichText::new("Up to date").size(12.5).color(TEXT_MUTED));
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let save_btn = egui::Button::new(
+                            RichText::new("Save & Apply")
+                                .size(13.0)
+                                .color(Color32::WHITE),
+                        )
+                        .fill(if self.dirty { ACCENT } else { BG_ELEVATED })
+                        .rounding(Rounding::same(6.0))
+                        .min_size(Vec2::new(110.0, 32.0));
+
+                        if ui.add_enabled(self.dirty, save_btn).clicked() {
+                            self.save_config();
                         }
                     });
                 });
-                ui.label(
-                    RichText::new("Toggle metrics and reorder display")
-                        .size(11.5)
-                        .color(Color32::from_rgb(135, 145, 165)),
-                );
-                ui.add_space(8.0);
+            });
 
+        // Main Content
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_MAIN)
+                    .inner_margin(Margin::symmetric(24.0, 20.0)),
+            )
+            .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    let len = self.cfg.metrics.len();
-                    let mut swap: Option<(usize, usize)> = None;
-                    for i in 0..len {
-                        let id = self.cfg.metrics[i].id;
-                        let dot_col = metric_dot_color(id);
-                        egui::Frame::none()
-                            .fill(Color32::from_rgb(24, 27, 36))
-                            .rounding(Rounding::same(6.0))
-                            .inner_margin(Margin::symmetric(8.0, 5.0))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        Vec2::splat(7.0),
-                                        egui::Sense::hover(),
-                                    );
-                                    ui.painter().circle_filled(rect.center(), 3.5, dot_col);
-                                    if ui
-                                        .checkbox(&mut self.cfg.metrics[i].enabled, id.label())
-                                        .changed()
-                                    {
-                                        self.dirty = true;
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            let down = arrow_button(ui, false, i + 1 < len);
-                                            let up = arrow_button(ui, true, i > 0);
-                                            if up {
-                                                swap = Some((i - 1, i));
-                                            } else if down {
-                                                swap = Some((i, i + 1));
-                                            }
-                                        },
-                                    );
-                                });
-                            });
-                        ui.add_space(4.0);
+                    match self.tab {
+                        Tab::Overlay => self.ui_overlay(ui),
+                        Tab::Metrics => self.ui_metrics(ui),
+                        Tab::Recording => self.ui_recording(ui),
+                        Tab::Hotkeys => self.ui_hotkeys(ui),
                     }
-                    if let Some((a, b)) = swap {
-                        self.cfg.metrics.swap(a, b);
+                });
+            });
+    }
+}
+
+impl SettingsApp {
+    fn ui_overlay(&mut self, ui: &mut egui::Ui) {
+        card_frame().show(ui, |ui| {
+            section_title(ui, "Visibility & Layout", Some("Control when and where the overlay appears."));
+
+            ui.horizontal(|ui| {
+                ui.label("Auto-show in games");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.checkbox(&mut self.cfg.auto_show_on_game, "").changed() {
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Orientation");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if segmented_choice(
+                        ui,
+                        &mut self.cfg.orientation,
+                        &[
+                            (Orientation::Horizontal, "Horizontal"),
+                            (Orientation::Vertical, "Vertical"),
+                        ],
+                    ) {
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Corner");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::ComboBox::from_id_source("corner_combo")
+                        .selected_text(format!("{:?}", self.cfg.position))
+                        .show_ui(ui, |ui| {
+                            for c in [
+                                Position::TopLeft,
+                                Position::TopRight,
+                                Position::BottomLeft,
+                                Position::BottomRight,
+                            ] {
+                                if ui
+                                    .selectable_value(&mut self.cfg.position, c, format!("{c:?}"))
+                                    .changed()
+                                {
+                                    self.dirty = true;
+                                }
+                            }
+                        });
+                });
+            });
+        });
+
+        ui.add_space(14.0);
+
+        card_frame().show(ui, |ui| {
+            section_title(ui, "Appearance", Some("Adjust text size, spacing, and background."));
+
+            ui.horizontal(|ui| {
+                ui.label("Font size");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Slider::new(&mut self.cfg.font_size, 11.0..=26.0).step_by(1.0))
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Background opacity");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Slider::new(&mut self.cfg.background_alpha, 0.0..=1.0).step_by(0.05))
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Poll interval (ms)");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Slider::new(&mut self.cfg.poll_interval_ms, 100..=1000).step_by(50.0))
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                });
+            });
+        });
+    }
+
+    fn ui_metrics(&mut self, ui: &mut egui::Ui) {
+        card_frame().show(ui, |ui| {
+            section_title(
+                ui,
+                "Overlay Metrics",
+                Some("Enable or reorder the metrics shown on the HUD."),
+            );
+
+            let len = self.cfg.metrics.len();
+            let mut swap_idx: Option<(usize, usize)> = None;
+
+            for i in 0..len {
+                let id = self.cfg.metrics[i].id;
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut self.cfg.metrics[i].enabled, id.label()).changed() {
+                        self.dirty = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if arrow_button(ui, i + 1 < len, false).clicked() {
+                            swap_idx = Some((i, i + 1));
+                        }
+                        if arrow_button(ui, i > 0, true).clicked() {
+                            swap_idx = Some((i, i - 1));
+                        }
+                    });
+                });
+                if i + 1 < len {
+                    ui.add_space(4.0);
+                }
+            }
+
+            if let Some((a, b)) = swap_idx {
+                self.cfg.metrics.swap(a, b);
+                self.dirty = true;
+            }
+        });
+    }
+
+    fn ui_recording(&mut self, ui: &mut egui::Ui) {
+        card_frame().show(ui, |ui| {
+            section_title(
+                ui,
+                "Recording Mode",
+                Some("Choose what gets captured when you start recording or press the telemetry hotkey."),
+            );
+
+            ui.horizontal(|ui| {
+                ui.label("Capture mode");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if segmented_choice(
+                        ui,
+                        &mut self.cfg.telemetry.record_video,
+                        &[
+                            (false, "Telemetry Only"),
+                            (true, "Telemetry + Video"),
+                        ],
+                    ) {
                         self.dirty = true;
                     }
                 });
             });
 
-        // Main right area: Layout, Appearance, Behavior & Hotkey cards
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(Color32::from_rgb(14, 16, 22))
-                    .inner_margin(Margin::same(16.0)),
-            )
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    // --- LAYOUT CARD ---
-                    card_frame().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Layout & Position").size(15.0).strong());
-                        ui.add_space(10.0);
+            ui.add_space(8.0);
+            let mode_desc = if self.cfg.telemetry.record_video {
+                "Records CSV, frametimes, meta.json, and gpu-screen-recorder HEVC video."
+            } else {
+                "Records CSV, frametimes, and meta.json only (zero video encoder overhead)."
+            };
+            ui.label(RichText::new(mode_desc).size(12.0).color(TEXT_MUTED));
 
-                        // Orientation segmented buttons
-                        ui.horizontal(|ui| {
-                            ui.label("Orientation");
-                            ui.add_space(12.0);
-                            if ui
-                                .selectable_label(
-                                    self.cfg.orientation == Orientation::Horizontal,
-                                    "  Horizontal Bar  ",
-                                )
-                                .clicked()
-                            {
-                                self.cfg.orientation = Orientation::Horizontal;
-                                self.dirty = true;
-                            }
-                            if ui
-                                .selectable_label(
-                                    self.cfg.orientation == Orientation::Vertical,
-                                    "  Vertical Stack  ",
-                                )
-                                .clicked()
-                            {
-                                self.cfg.orientation = Orientation::Vertical;
-                                self.dirty = true;
-                            }
-                        });
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(12.0);
 
-                        ui.add_space(10.0);
-                        ui.label("Screen Position");
-                        ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let is_rec = self.cfg.telemetry.enabled;
+                let btn_label = if is_rec {
+                    "Stop Recording"
+                } else {
+                    "Start Recording"
+                };
+                let btn_fill = if is_rec { STATUS_REC } else { ACCENT };
+                let btn = egui::Button::new(RichText::new(btn_label).size(13.0).color(Color32::WHITE))
+                    .fill(btn_fill)
+                    .rounding(Rounding::same(6.0))
+                    .min_size(Vec2::new(140.0, 34.0));
 
-                        // Visual 3x2 anchor grid
-                        let rows = [
-                            [
-                                (Position::TopLeft, "Top Left"),
-                                (Position::TopCenter, "Top Center"),
-                                (Position::TopRight, "Top Right"),
-                            ],
-                            [
-                                (Position::BottomLeft, "Bottom Left"),
-                                (Position::BottomCenter, "Bottom Center"),
-                                (Position::BottomRight, "Bottom Right"),
-                            ],
-                        ];
-                        let btn_w = ((ui.available_width() - 16.0) / 3.0).max(90.0);
-                        for row in rows {
-                            ui.horizontal(|ui| {
-                                for (pos, label) in row {
-                                    let selected = self.cfg.position == pos;
-                                    let btn = egui::Button::new(
-                                        RichText::new(label).color(if selected {
-                                            Color32::from_rgb(14, 17, 23)
-                                        } else {
-                                            Color32::from_rgb(220, 226, 236)
-                                        }),
-                                    )
-                                    .fill(if selected {
-                                        Color32::from_rgb(74, 222, 128)
-                                    } else {
-                                        Color32::from_rgb(33, 38, 52)
-                                    })
-                                    .min_size(Vec2::new(btn_w, 30.0));
-                                    if ui.add(btn).clicked() {
-                                        self.cfg.position = pos;
+                if ui.add(btn).clicked() {
+                    self.cfg.telemetry.enabled = !self.cfg.telemetry.enabled;
+                    self.save_config();
+                }
+
+                ui.add_space(8.0);
+
+                if ui
+                    .add(
+                        egui::Button::new("Open Folder")
+                            .rounding(Rounding::same(6.0))
+                            .min_size(Vec2::new(110.0, 34.0)),
+                    )
+                    .clicked()
+                {
+                    open_telemetry_folder(&self.cfg.telemetry.path);
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if is_rec {
+                        ui.label(RichText::new("Recording Active").size(12.5).color(STATUS_REC));
+                        status_dot(ui, STATUS_REC);
+                    } else {
+                        ui.label(RichText::new("Idle").size(12.5).color(TEXT_MUTED));
+                    }
+                });
+            });
+        });
+
+        if self.cfg.telemetry.record_video {
+            ui.add_space(14.0);
+            card_frame().show(ui, |ui| {
+                section_title(
+                    ui,
+                    "Video Settings",
+                    Some("Used when Telemetry + Video is active."),
+                );
+
+                ui.horizontal(|ui| {
+                    ui.label("Output / Monitor");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let current = self.cfg.telemetry.video_output.clone();
+                        let mut options = self.available_outputs.clone();
+                        if !current.is_empty() && !options.contains(&current) {
+                            options.push(current.clone());
+                        }
+                        egui::ComboBox::from_id_source("video_output")
+                            .selected_text(&current)
+                            .width(140.0)
+                            .show_ui(ui, |ui| {
+                                for opt in &options {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.cfg.telemetry.video_output,
+                                            opt.clone(),
+                                            opt,
+                                        )
+                                        .changed()
+                                    {
                                         self.dirty = true;
                                     }
                                 }
                             });
-                            ui.add_space(4.0);
-                        }
-
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.label("Offset X");
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut self.cfg.offset_x)
-                                        .range(-1000..=1000)
-                                        .suffix(" px"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
-                            ui.add_space(18.0);
-                            ui.label("Offset Y");
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut self.cfg.offset_y)
-                                        .range(-1000..=1000)
-                                        .suffix(" px"),
-                                )
-                                .changed()
-                            {
-                                self.dirty = true;
-                            }
-                        });
                     });
+                });
+                ui.add_space(8.0);
 
-                    ui.add_space(12.0);
-
-                    // --- APPEARANCE CARD ---
-                    card_frame().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Appearance").size(15.0).strong());
-                        ui.add_space(10.0);
-
-                        egui::Grid::new("appearance_grid")
-                            .num_columns(2)
-                            .spacing([14.0, 8.0])
-                            .show(ui, |ui| {
-                                ui.label("Opacity");
-                                let mut pct = (self.cfg.background_alpha * 100.0).round();
-                                if ui
-                                    .add(
-                                        egui::Slider::new(&mut pct, 0.0..=100.0)
-                                            .suffix("%")
-                                            .max_decimals(0),
-                                    )
-                                    .changed()
-                                {
-                                    self.cfg.background_alpha = (pct / 100.0).clamp(0.0, 1.0);
-                                    self.dirty = true;
-                                }
-                                ui.end_row();
-
-                                ui.label("Font Size");
-                                if ui
-                                    .add(
-                                        egui::Slider::new(&mut self.cfg.font_size, 10.0..=28.0)
-                                            .suffix(" px")
-                                            .max_decimals(0),
-                                    )
-                                    .changed()
-                                {
-                                    self.dirty = true;
-                                }
-                                ui.end_row();
-
-                                ui.label("Padding");
-                                if ui
-                                    .add(
-                                        egui::Slider::new(&mut self.cfg.padding, 2.0..=22.0)
-                                            .suffix(" px")
-                                            .max_decimals(0),
-                                    )
-                                    .changed()
-                                {
-                                    self.dirty = true;
-                                }
-                                ui.end_row();
-
-                                ui.label("Corner Radius");
-                                if ui
-                                    .add(
-                                        egui::Slider::new(&mut self.cfg.corner_radius, 0.0..=16.0)
-                                            .suffix(" px")
-                                            .max_decimals(0),
-                                    )
-                                    .changed()
-                                {
-                                    self.dirty = true;
-                                }
-                                ui.end_row();
-                            });
-                    });
-
-                    ui.add_space(12.0);
-
-                    // --- BEHAVIOR & HOTKEY CARD ---
-                    card_frame().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Behavior & Hotkey").size(15.0).strong());
-                        ui.add_space(10.0);
-
+                ui.horizontal(|ui| {
+                    ui.label("Framerate (FPS)");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .checkbox(
-                                &mut self.cfg.auto_show_on_game,
-                                "Auto-hide on desktop (show automatically when a game runs)",
-                            )
+                            .add(egui::Slider::new(&mut self.cfg.telemetry.video_fps, 30..=120).step_by(10.0))
                             .changed()
                         {
                             self.dirty = true;
                         }
-                        ui.label(
-                            RichText::new(
-                                "Uncheck to keep the overlay visible on your desktop too.",
-                            )
-                            .size(11.5)
-                            .color(Color32::from_rgb(135, 145, 165)),
-                        );
+                    });
+                });
+                ui.add_space(8.0);
 
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            ui.label("Toggle Hotkey:");
-                            ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("Codec");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut codec = self.cfg.telemetry.video_codec.as_str();
+                        if segmented_choice(
+                            ui,
+                            &mut codec,
+                            &[("hevc", "HEVC"), ("h264", "H.264"), ("av1", "AV1")],
+                        ) {
+                            self.cfg.telemetry.video_codec = codec.to_string();
+                            self.dirty = true;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
 
-                            // Keycap badge
-                            egui::Frame::none()
-                                .fill(Color32::from_rgb(35, 41, 56))
-                                .stroke(Stroke::new(
-                                    1.0,
-                                    if self.recording_hotkey {
-                                        Color32::from_rgb(74, 222, 128)
-                                    } else {
-                                        Color32::from_rgb(68, 77, 98)
-                                    },
-                                ))
-                                .rounding(Rounding::same(6.0))
-                                .inner_margin(Margin::symmetric(12.0, 5.0))
-                                .show(ui, |ui| {
-                                    let text = if self.recording_hotkey {
-                                        RichText::new("Press any key combo… (Esc to cancel)")
-                                            .color(Color32::from_rgb(134, 239, 172))
-                                            .strong()
-                                    } else {
-                                        RichText::new(&self.cfg.hotkey_toggle)
-                                            .monospace()
-                                            .strong()
-                                            .color(Color32::WHITE)
-                                    };
-                                    ui.label(text);
-                                });
-
-                            ui.add_space(6.0);
-                            let btn_label = if self.recording_hotkey {
-                                "Cancel"
-                            } else {
-                                "Record Hotkey"
-                            };
-                            if ui.button(btn_label).clicked() {
-                                self.recording_hotkey = !self.recording_hotkey;
-                            }
-                        });
-
-                        ui.add_space(12.0);
-                        egui::Grid::new("timing_grid")
-                            .num_columns(2)
-                            .spacing([14.0, 8.0])
-                            .show(ui, |ui| {
-                                ui.label("Sensor Poll Rate");
-                                if ui
-                                    .add(
-                                        egui::Slider::new(&mut self.cfg.poll_interval_ms, 100..=1000)
-                                            .suffix(" ms"),
-                                    )
-                                    .changed()
-                                {
-                                    self.dirty = true;
-                                }
-                                ui.end_row();
-
-                                ui.label("Graph History");
-                                if ui
-                                    .add(
-                                        egui::Slider::new(
-                                            &mut self.cfg.frametime_graph_samples,
-                                            30..=300,
-                                        )
-                                        .suffix(" frames"),
-                                    )
-                                    .changed()
-                                {
-                                    self.dirty = true;
-                                }
-                                ui.end_row();
-
-                                ui.label("Graph Refresh Rate");
-                                if ui
-                                    .add(
-                                        egui::Slider::new(
-                                            &mut self.cfg.graph_interval_ms,
-                                            16..=2000,
-                                        )
-                                        .suffix(" ms"),
-                                    )
-                                    .changed()
-                                {
-                                    self.dirty = true;
-                                }
-                                ui.end_row();
-
-                                ui.label("FPS Text Rate");
-                                if ui
-                                    .add(
-                                        egui::Slider::new(
-                                            &mut self.cfg.frame_stats_interval_ms,
-                                            0..=2000,
-                                        )
-                                        .suffix(" ms (0 = poll rate)"),
-                                    )
-                                    .changed()
-                                {
-                                    self.dirty = true;
-                                }
-                                ui.end_row();
-
-                                ui.label("Telemetry CSV");
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .checkbox(
-                                            &mut self.cfg.telemetry.enabled,
-                                            "Log session telemetry",
-                                        )
-                                        .changed()
-                                    {
-                                        self.dirty = true;
-                                    }
-                                    if ui
-                                        .button("Open Folder")
-                                        .on_hover_text("Open telemetry & video output folder")
-                                        .clicked()
-                                    {
-                                        open_telemetry_folder(&self.cfg.telemetry.path);
-                                    }
-                                });
-                                ui.end_row();
-
-                                ui.label("Record Video (GSR)");
-                                ui.add_enabled_ui(self.cfg.telemetry.enabled, |ui| {
-                                    if ui
-                                        .checkbox(
-                                            &mut self.cfg.telemetry.record_video,
-                                            "Record session video (requires Telemetry CSV)",
-                                        )
-                                        .changed()
-                                    {
-                                        self.dirty = true;
-                                    }
-                                });
-                                ui.end_row();
-                            });
+                ui.horizontal(|ui| {
+                    ui.label("Quality");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut qual = self.cfg.telemetry.video_quality.as_str();
+                        if segmented_choice(
+                            ui,
+                            &mut qual,
+                            &[
+                                ("medium", "Medium"),
+                                ("high", "High"),
+                                ("very_high", "Very High"),
+                            ],
+                        ) {
+                            self.cfg.telemetry.video_quality = qual.to_string();
+                            self.dirty = true;
+                        }
                     });
                 });
             });
-
-        if self.dirty {
-            self.save();
         }
+    }
+
+    fn ui_hotkeys(&mut self, ui: &mut egui::Ui) {
+        card_frame().show(ui, |ui| {
+            section_title(
+                ui,
+                "Global Hotkeys",
+                Some("Click a shortcut button and press your desired key combination (Esc to cancel)."),
+            );
+
+            // Toggle Overlay Hotkey
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Toggle Overlay Hotkey").size(13.5).color(TEXT_PRIMARY));
+                    ui.label(
+                        RichText::new("Show or hide the HuXell overlay")
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let listening = self.recording_hotkey == Some(HotkeyTarget::Overlay);
+                    let label = if listening {
+                        "Press keys...".to_string()
+                    } else {
+                        self.cfg.hotkey_toggle.clone()
+                    };
+                    let btn = egui::Button::new(label)
+                        .fill(if listening { ACCENT_SOFT } else { BG_ELEVATED })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if listening { ACCENT } else { BORDER_SUBTLE },
+                        ))
+                        .min_size(Vec2::new(130.0, 32.0));
+                    if ui.add(btn).clicked() {
+                        self.recording_hotkey = if listening {
+                            None
+                        } else {
+                            Some(HotkeyTarget::Overlay)
+                        };
+                    }
+                });
+            });
+
+            ui.add_space(14.0);
+            ui.separator();
+            ui.add_space(14.0);
+
+            // Toggle Telemetry Hotkey
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Toggle Telemetry Hotkey").size(13.5).color(TEXT_PRIMARY));
+                    ui.label(
+                        RichText::new("Start or stop recording using your selected Recording Mode")
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let listening = self.recording_hotkey == Some(HotkeyTarget::Telemetry);
+                    let label = if listening {
+                        "Press keys...".to_string()
+                    } else {
+                        self.cfg.hotkey_telemetry.clone()
+                    };
+                    let btn = egui::Button::new(label)
+                        .fill(if listening { ACCENT_SOFT } else { BG_ELEVATED })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if listening { ACCENT } else { BORDER_SUBTLE },
+                        ))
+                        .min_size(Vec2::new(130.0, 32.0));
+                    if ui.add(btn).clicked() {
+                        self.recording_hotkey = if listening {
+                            None
+                        } else {
+                            Some(HotkeyTarget::Telemetry)
+                        };
+                    }
+                });
+            });
+        });
     }
 }
 
-/// Resolve the telemetry output directory (expanding `~` to `$HOME`, defaulting to
-/// `~/.local/state/huxell`), ensure it exists, and open it with `xdg-open` non-blocking.
 fn open_telemetry_folder(configured_path: &str) {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/axell".to_string());
-    let raw = configured_path.trim();
-    let dir = if raw.is_empty() {
-        format!("{home}/.local/state/huxell")
-    } else if raw == "~" {
-        home
-    } else if let Some(rest) = raw.strip_prefix("~/") {
-        format!("{home}/{rest}")
+    let dir = if configured_path.trim().is_empty() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+        PathBuf::from(home).join("HuXell-Telemetry")
     } else {
-        raw.to_string()
+        PathBuf::from(configured_path)
     };
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
 }
 
-/// Register the KDE Plasma 6 global toggle shortcut via KWin script + systemd oneshot.
-/// Uses `callDBus` to trigger `huxell-toggle.service` (the working KWin 6 API).
-fn apply_kde_shortcut(hotkey: &str) {
+fn apply_kde_shortcut(
+    script_id: &str,
+    name: &str,
+    description: &str,
+    action_title: &str,
+    service_name: &str,
+    hotkey: &str,
+) {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/home/axell".to_string());
-    let script_root = Path::new(&home).join(".local/share/kwin/scripts/huxelltoggle");
+    let script_root = Path::new(&home).join(".local/share/kwin/scripts").join(script_id);
     let code_dir = script_root.join("contents/code");
     let _ = std::fs::create_dir_all(&code_dir);
 
-    let metadata = r#"{
+    let metadata = format!(
+        r#"{{
     "KPackageStructure": "KWin/Script",
-    "KPlugin": {
-        "Authors": [{ "Name": "HuXell" }],
-        "Description": "Global hotkey to toggle HuXell overlay",
-        "Id": "huxelltoggle",
-        "Name": "HuXell Toggle",
+    "KPlugin": {{
+        "Authors": [{{ "Name": "HuXell" }}],
+        "Description": "{description}",
+        "Id": "{script_id}",
+        "Name": "{name}",
         "Version": "1.0"
-    },
+    }},
     "X-Plasma-API": "javascript",
     "X-Plasma-MainScript": "code/main.js"
-}
-"#;
+}}
+"#
+    );
     let _ = std::fs::write(script_root.join("metadata.json"), metadata);
 
-    // Escape backslash for JS string literal (e.g. Alt+\)
     let js_hotkey = hotkey.replace('\\', "\\\\").replace('"', "\\\"");
     let js = format!(
-        "registerShortcut(\"Toggle HuXell\", \"Toggle HuXell overlay\", \"{js_hotkey}\", function() {{\n\
+        "registerShortcut(\"{action_title}\", \"{description}\", \"{js_hotkey}\", function() {{\n\
          \x20   callDBus(\"org.freedesktop.systemd1\", \"/org/freedesktop/systemd1\",\n\
          \x20            \"org.freedesktop.systemd1.Manager\", \"StartUnit\",\n\
-         \x20            \"huxell-toggle.service\", \"replace\");\n\
+         \x20            \"{service_name}\", \"replace\");\n\
          }});\n"
     );
     let main_js = code_dir.join("main.js");
@@ -961,37 +1004,13 @@ fn apply_kde_shortcut(hotkey: &str) {
         return;
     }
 
-    // Enable plugin in kwinrc so it persists across reboots
+    let enabled_key = format!("{script_id}Enabled");
     let _ = std::process::Command::new("kwriteconfig6")
-        .args([
-            "--file",
-            "kwinrc",
-            "--group",
-            "Plugins",
-            "--key",
-            "huxelltoggleEnabled",
-            "true",
-        ])
+        .args(["--file", "kwinrc", "--group", "Plugins", "--key", &enabled_key, "true"])
         .status();
 
-    // Unload old script and unregister the old in-memory KGlobalAccel binding so KWin
-    // registers the new hotkey immediately (without needing logout/re-login).
     let _ = std::process::Command::new("qdbus6")
-        .args([
-            "org.kde.KWin",
-            "/Scripting",
-            "org.kde.kwin.Scripting.unloadScript",
-            "huxelltoggle",
-        ])
-        .status();
-    let _ = std::process::Command::new("qdbus6")
-        .args([
-            "org.kde.kglobalaccel",
-            "/kglobalaccel",
-            "org.kde.KGlobalAccel.unregister",
-            "kwin",
-            "Toggle HuXell",
-        ])
+        .args(["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", script_id])
         .status();
     let _ = std::process::Command::new("qdbus6")
         .args([
@@ -999,29 +1018,38 @@ fn apply_kde_shortcut(hotkey: &str) {
             "/Scripting",
             "org.kde.kwin.Scripting.loadScript",
             &main_js.to_string_lossy(),
-            "huxelltoggle",
+            script_id,
         ])
         .status();
     let _ = std::process::Command::new("qdbus6")
         .args(["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.start"])
         .status();
+    let _ = std::process::Command::new("qdbus6")
+        .args(["org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
+        .status();
 }
 
 fn configure_visuals(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
-    visuals.window_rounding = Rounding::same(10.0);
-    visuals.widgets.noninteractive.rounding = Rounding::same(6.0);
-    visuals.widgets.inactive.rounding = Rounding::same(6.0);
-    visuals.widgets.hovered.rounding = Rounding::same(6.0);
-    visuals.widgets.active.rounding = Rounding::same(6.0);
-    visuals.selection.bg_fill = Color32::from_rgb(52, 168, 96);
-    visuals.selection.stroke = Stroke::new(1.0, Color32::from_rgb(134, 239, 172));
+    visuals.window_fill = BG_MAIN;
+    visuals.panel_fill = BG_MAIN;
+    visuals.extreme_bg_color = BG_MAIN;
+    visuals.widgets.noninteractive.bg_fill = BG_SURFACE;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_fill = BG_ELEVATED;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(44, 48, 57);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.active.bg_fill = ACCENT_SOFT;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.selection.bg_fill = ACCENT_SOFT;
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     ctx.set_visuals(visuals);
 }
 
 fn main() -> eframe::Result {
-    let path = config_path();
-    let app = SettingsApp::load(&path);
     let icon = egui::IconData {
         rgba: APP_ICON_RGBA.to_vec(),
         width: 64,
@@ -1030,18 +1058,20 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("huxell-settings")
-            .with_inner_size([740.0, 620.0])
-            .with_min_inner_size([640.0, 520.0])
+            .with_inner_size([720.0, 520.0])
+            .with_min_inner_size([600.0, 440.0])
             .with_icon(icon)
             .with_title("HuXell Settings"),
         ..Default::default()
     };
+
     eframe::run_native(
         "HuXell Settings",
         options,
-        Box::new(move |cc| {
+        Box::new(|cc| {
             configure_visuals(&cc.egui_ctx);
-            Ok(Box::new(app))
+            let path = config_path();
+            Ok(Box::new(SettingsApp::load(&path)))
         }),
     )
 }

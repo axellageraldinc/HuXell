@@ -23,6 +23,7 @@ install -Dm644 "$ROOT/vk-layer/VkLayer_huxell_stopwatch.json" \
 echo "==> Installing systemd user units..."
 install -Dm644 "$ROOT/systemd/huxell.service" "$HOME/.config/systemd/user/huxell.service"
 install -Dm644 "$ROOT/systemd/huxell-toggle.service" "$HOME/.config/systemd/user/huxell-toggle.service"
+install -Dm644 "$ROOT/systemd/huxell-telemetry-toggle.service" "$HOME/.config/systemd/user/huxell-telemetry-toggle.service"
 
 echo "==> Installing app icon and desktop entry..."
 install -Dm644 "$ROOT/assets/huxell-icon.png" \
@@ -69,6 +70,35 @@ if command -v kwriteconfig6 >/dev/null 2>&1; then
     kwriteconfig6 --file kwinrc --group Plugins --key huxelltoggleEnabled true || true
 fi
 
+echo "==> Installing KDE Plasma 6 telemetry hotkey script (default: Alt+F11)..."
+TEL_SCRIPT_DIR="$HOME/.local/share/kwin/scripts/huxelltelemetry"
+mkdir -p "$TEL_SCRIPT_DIR/contents/code"
+cat <<'EOF' > "$TEL_SCRIPT_DIR/metadata.json"
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Authors": [{ "Name": "HuXell" }],
+        "Description": "Global hotkey to toggle HuXell telemetry recording",
+        "Id": "huxelltelemetry",
+        "Name": "HuXell Telemetry Toggle",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}
+EOF
+cat <<'EOF' > "$TEL_SCRIPT_DIR/contents/code/main.js"
+registerShortcut("Toggle HuXell Telemetry", "Toggle HuXell telemetry recording", "Alt+F11", function() {
+    callDBus("org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+             "org.freedesktop.systemd1.Manager", "StartUnit",
+             "huxell-telemetry-toggle.service", "replace");
+});
+EOF
+
+if command -v kwriteconfig6 >/dev/null 2>&1; then
+    kwriteconfig6 --file kwinrc --group Plugins --key huxelltelemetryEnabled true || true
+fi
+
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload
     systemctl --user enable --now huxell.service
@@ -78,6 +108,8 @@ fi
 if command -v qdbus6 >/dev/null 2>&1; then
     qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript huxelltoggle >/dev/null 2>&1 || true
     qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$SCRIPT_DIR/contents/code/main.js" huxelltoggle >/dev/null 2>&1 || true
+    qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript huxelltelemetry >/dev/null 2>&1 || true
+    qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$TEL_SCRIPT_DIR/contents/code/main.js" huxelltelemetry >/dev/null 2>&1 || true
     qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.start >/dev/null 2>&1 || true
     qdbus6 org.kde.KWin /KWin org.kde.KWin.reconfigure >/dev/null 2>&1 || true
 fi

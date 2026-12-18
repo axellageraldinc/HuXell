@@ -1,0 +1,6 @@
+[Unit]
+Description=Toggle HuXell Telemetry Recording
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/huxell-ctl telemetry-toggle

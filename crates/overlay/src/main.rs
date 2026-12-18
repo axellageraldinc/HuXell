@@ -115,11 +115,14 @@ fn main() {
         Arc::clone(&quit),
     );
 
+    let telemetry_toggle_req = Arc::new(AtomicBool::new(false));
+
     // Control command thread
     {
         let visibility = Arc::clone(&visibility);
         let shown_flag = Arc::clone(&shown_flag);
         let quit = Arc::clone(&quit);
+        let telemetry_toggle_req = Arc::clone(&telemetry_toggle_req);
         let cfg_path = config_path.clone();
         std::thread::spawn(move || {
             let server = match control::ControlServer::new(cfg_path) {
@@ -140,6 +143,9 @@ fn main() {
                             } else {
                                 Visibility::ForcedOn
                             };
+                        }
+                        control::Command::TelemetryToggle => {
+                            telemetry_toggle_req.store(true, Ordering::Relaxed);
                         }
                         control::Command::Show => *vis = Visibility::ForcedOn,
                         control::Command::Hide => *vis = Visibility::ForcedOff,
@@ -224,6 +230,21 @@ fn main() {
                     prev_rec_state = curr_rec_state;
                 }
             }
+        }
+
+        if telemetry_toggle_req.swap(false, Ordering::Relaxed) {
+            cfg.telemetry.enabled = !cfg.telemetry.enabled;
+            let _ = cfg.save(&config_path);
+            config_mtime = std::fs::metadata(&config_path)
+                .and_then(|m| m.modified())
+                .ok();
+            logger = None;
+            if cfg.telemetry.enabled {
+                logger = huxell_common::logger::TelemetryLogger::start(&cfg.telemetry, &cfg);
+            }
+            let curr_rec_state = recording_state(&logger, &cfg);
+            notify_recording_change(prev_rec_state, curr_rec_state);
+            prev_rec_state = curr_rec_state;
         }
 
         // Rebuild cached font renderer only if font_size changed

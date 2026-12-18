@@ -10,6 +10,7 @@ pub const SOCKET_PATH: &str = "/tmp/huxell.sock";
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Toggle,
+    TelemetryToggle,
     Show,
     Hide,
     Auto,
@@ -21,6 +22,7 @@ impl Command {
     fn parse(s: &str) -> Option<Command> {
         match s.trim() {
             "toggle" => Some(Command::Toggle),
+            "telemetry-toggle" => Some(Command::TelemetryToggle),
             "show" => Some(Command::Show),
             "hide" => Some(Command::Hide),
             "auto" => Some(Command::Auto),
@@ -105,6 +107,7 @@ mod tests {
     #[test]
     fn parses_commands() {
         assert_eq!(Command::parse("toggle\n"), Some(Command::Toggle));
+        assert_eq!(Command::parse("telemetry-toggle\n"), Some(Command::TelemetryToggle));
         assert_eq!(Command::parse("show"), Some(Command::Show));
         assert_eq!(Command::parse(" hide "), Some(Command::Hide));
         assert_eq!(Command::parse("quit"), Some(Command::Quit));

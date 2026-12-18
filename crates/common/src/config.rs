@@ -87,6 +87,9 @@ pub struct Config {
     pub auto_show_on_game: bool,
     /// Global shortcut for `huxell-ctl toggle`, written into the KWin script.
     pub hotkey_toggle: String,
+    /// Global shortcut for `huxell-ctl telemetry-toggle`, written into the KWin script.
+    #[serde(default = "default_hotkey_telemetry")]
+    pub hotkey_telemetry: String,
     pub poll_interval_ms: u64,
     /// FPS/frametime text update interval. 0 = follow `poll_interval_ms`.
     pub frame_stats_interval_ms: u64,
@@ -140,6 +143,10 @@ impl Default for TelemetryConfig {
     }
 }
 
+fn default_hotkey_telemetry() -> String {
+    "Alt+F11".to_string()
+}
+
 impl Default for Config {
     fn default() -> Self {
         let default_order = [
@@ -171,6 +178,7 @@ impl Default for Config {
             padding: 10.0,
             auto_show_on_game: true,
             hotkey_toggle: "Alt+F12".to_string(),
+            hotkey_telemetry: default_hotkey_telemetry(),
             poll_interval_ms: 250,
             frame_stats_interval_ms: 0,
             graph_interval_ms: 100,
