@@ -88,6 +88,7 @@ pub struct TelemetryLogger {
     last_fps_avg: f64,
     last_fps_1pct: f64,
     last_fps_0p1: f64,
+    session_fts_ms: Vec<f32>,
     recorder: Option<crate::recorder::GsrRecorder>,
 }
 
@@ -166,6 +167,7 @@ impl TelemetryLogger {
             last_fps_avg: 0.0,
             last_fps_1pct: 0.0,
             last_fps_0p1: 0.0,
+            session_fts_ms: Vec::with_capacity(4096),
             recorder,
         })
     }
@@ -244,6 +246,7 @@ impl TelemetryLogger {
                 }
                 _ => {
                     let ft = (ts - self.last_ft_ts) as f64 / 1e6;
+                    self.session_fts_ms.push(ft as f32);
                     let _ = writeln!(w, "{ts},{ft:.3}");
                 }
             }
@@ -291,8 +294,21 @@ impl Drop for TelemetryLogger {
             }
             return;
         }
-        self.meta
-            .finish(self.total_frames, self.last_fps_avg, self.last_fps_1pct, self.last_fps_0p1);
+        let (avg_fps, low_1pct, low_01pct) = if !self.session_fts_ms.is_empty() {
+            let mut sorted = self.session_fts_ms.clone();
+            sorted.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+            let n = sorted.len();
+            let mean_all: f64 = sorted.iter().map(|&x| x as f64).sum::<f64>() / n as f64;
+            let n1 = ((n as f64 * 0.01).ceil() as usize).clamp(1, n);
+            let mean_1: f64 = sorted[..n1].iter().map(|&x| x as f64).sum::<f64>() / n1 as f64;
+            let n01 = ((n as f64 * 0.001).ceil() as usize).clamp(1, n);
+            let mean_01: f64 = sorted[..n01].iter().map(|&x| x as f64).sum::<f64>() / n01 as f64;
+            let inv = |ms: f64| if ms > 0.0 { 1000.0 / ms } else { 0.0 };
+            (inv(mean_all), inv(mean_1), inv(mean_01))
+        } else {
+            (self.last_fps_avg, self.last_fps_1pct, self.last_fps_0p1)
+        };
+        self.meta.finish(self.total_frames, avg_fps, low_1pct, low_01pct);
     }
 }
 
@@ -381,8 +397,8 @@ fn build_row(
 {dbus},{din},{nvmt},{lfree},\
 {nrx},{ntx},{nrxd},{ntxd},{nrxe},{ntxe}",
         fps_avg = fr.map(|s| f(s.fps_avg)).unwrap_or_default(),
-        fps_min = fr.map(|s| f(inv_fps(s.ft_min_ms))).unwrap_or_default(),
-        fps_max = fr.map(|s| f(inv_fps(s.ft_max_ms))).unwrap_or_default(),
+        fps_min = fr.map(|s| f(inv_fps(s.ft_max_ms))).unwrap_or_default(),
+        fps_max = fr.map(|s| f(inv_fps(s.ft_min_ms))).unwrap_or_default(),
         fps_1l = fr.map(|s| f(s.fps_1pct_low)).unwrap_or_default(),
         fps_01l = fr.map(|s| f(s.fps_0p1pct_low)).unwrap_or_default(),
         ft_avg = fr.map(|s| f(s.ft_avg_ms)).unwrap_or_default(),

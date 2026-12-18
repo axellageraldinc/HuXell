@@ -43,9 +43,18 @@ struct DiskSample {
 }
 
 fn is_physical(name: &str) -> bool {
-    (name.starts_with("nvme") || name.starts_with("sd") || name.starts_with("mmcblk"))
-        && !name.contains("rom")
-        && !name.starts_with("loop")
+    if name.contains("rom") || name.starts_with("loop") {
+        return false;
+    }
+    // Whole physical block devices only (skip partitions like nvme0n1p1, sda1, mmcblk0p1
+    // to avoid double-counting I/O in /proc/diskstats).
+    if name.starts_with("nvme") || name.starts_with("mmcblk") {
+        return !name.contains('p');
+    }
+    if name.starts_with("sd") {
+        return !name.chars().last().map(|c| c.is_ascii_digit()).unwrap_or(false);
+    }
+    false
 }
 
 fn read_diskstats() -> std::io::Result<HashMap<String, DiskSample>> {
