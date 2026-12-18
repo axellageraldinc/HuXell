@@ -23,6 +23,7 @@ pub struct SessionMeta {
     xid_baseline: u64,
     oom_baseline: u64,
     game_pid_logged: u32,
+    bg_start: crate::bg_snapshot::BackgroundSnapshot,
 }
 
 fn epoch_now() -> u64 {
@@ -244,6 +245,7 @@ impl SessionMeta {
         let (phys, logical) = cpu_core_counts();
         let (xid, oom) = dmesg_counts();
         let ram = crate::ram::read().ok();
+        let bg_start = crate::bg_snapshot::BackgroundSnapshot::capture();
 
         let value = json!({
             "session_id": session_id,
@@ -284,6 +286,7 @@ impl SessionMeta {
             "disk": library_disk_json(),
             "game": { "pid": 0 },
             "video": Value::Null,
+            "background_snapshot": bg_start.to_start_json(),
             "session_end": Value::Null,
             "_baseline": { "xid": xid, "oom": oom },
         });
@@ -300,6 +303,7 @@ impl SessionMeta {
             xid_baseline: xid,
             oom_baseline: oom,
             game_pid_logged: 0,
+            bg_start,
         }
     }
 
@@ -329,6 +333,9 @@ impl SessionMeta {
     pub fn finish(&mut self, total_frames: u64, last_fps_avg: f64, last_fps_1pct: f64, last_fps_0p1: f64) {
         let (xid, oom) = dmesg_counts();
         let epoch = epoch_now();
+        let duration_s = self.started.elapsed().as_secs_f64();
+        let bg_end = crate::bg_snapshot::BackgroundSnapshot::capture();
+        let bg_summary = crate::bg_snapshot::compute_summary_json(&self.bg_start, &bg_end, duration_s);
         self.value["session_end"] = json!({
             "end_utc": local_iso(epoch),
             "end_epoch_s": epoch,
@@ -339,6 +346,7 @@ impl SessionMeta {
             "overall_fps_0p1pct_low": last_fps_0p1,
             "new_xid_count": xid.saturating_sub(self.xid_baseline),
             "new_oom_count": oom.saturating_sub(self.oom_baseline),
+            "background_summary": bg_summary,
         });
         self.persist();
     }

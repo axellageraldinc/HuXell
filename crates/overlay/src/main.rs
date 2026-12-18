@@ -306,6 +306,7 @@ fn main() {
                         last_graph.elapsed() >= Duration::from_millis(cfg.graph_interval_ms.max(50));
                     if idle {
                         t.frames = None;
+                        t.pc_latency_ms = 0.0;
                         frametime_history.clear();
                     } else if fs_due || graph_due {
                         if fs_due {
@@ -321,11 +322,13 @@ fn main() {
                         frametime_history.clear();
                         frametime_history.extend_from_slice(&stats.frametimes_ms[start..]);
                         t.frames = Some(stats);
+                        t.pc_latency_ms = shm_ref.pc_latency_ms();
                     }
                 }
                 None => {
                     game_active = false;
                     t.frames = None;
+                    t.pc_latency_ms = 0.0;
                     frametime_history.clear();
                 }
             }

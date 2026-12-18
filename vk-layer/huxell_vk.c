@@ -19,13 +19,13 @@
 
 #define RING_CAPACITY 4096
 #define SHM_MAGIC 0x4855584Cu /* "HUXL" */
-#define SHM_VERSION 1
+#define SHM_VERSION 2
 
 typedef struct FrameShm {
     uint32_t magic;
     uint32_t version;
     uint32_t active_pid;
-    uint32_t _pad;
+    uint32_t pc_latency_us;  // 0 when unavailable
     uint64_t write_idx;      // updated with release store by writer
     uint64_t last_present_ns;
     uint64_t timestamps_ns[RING_CAPACITY];
@@ -35,6 +35,10 @@ static PFN_vkGetInstanceProcAddr g_next_gipa = NULL;
 static PFN_vkGetDeviceProcAddr   g_next_gdpa = NULL;
 static PFN_vkQueuePresentKHR     g_next_present = NULL;
 static VkInstance                g_instance = VK_NULL_HANDLE;
+static VkDevice                  g_device = VK_NULL_HANDLE;
+static bool                      g_low_latency_ext_enabled = false;
+static PFN_vkGetLatencyTimingsNV g_vkGetLatencyTimingsNV = NULL;
+static uint64_t                  g_last_latency_query_ns = 0;
 
 static FrameShm *g_shm = NULL;
 static pthread_once_t g_shm_once = PTHREAD_ONCE_INIT;
@@ -64,6 +68,7 @@ static void init_shm(void) {
                                     __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
         shm->version = SHM_VERSION;
         shm->active_pid = (uint32_t)getpid();
+        shm->pc_latency_us = 0;
         shm->write_idx = 0;
         shm->last_present_ns = 0;
     }
@@ -83,9 +88,58 @@ static void record_present(void) {
 
 // ---- Hooked entry point ----
 
+static void record_latency(VkQueue queue, const VkPresentInfoKHR *pPresentInfo, uint64_t ts_ns) {
+    (void)queue;
+    if (!g_low_latency_ext_enabled || !g_vkGetLatencyTimingsNV || g_device == VK_NULL_HANDLE)
+        return;
+    if (!pPresentInfo || pPresentInfo->swapchainCount == 0 || !pPresentInfo->pSwapchains)
+        return;
+    // Throttle to ~4 Hz (250 ms) to keep overhead negligible.
+    uint64_t last = __atomic_load_n(&g_last_latency_query_ns, __ATOMIC_RELAXED);
+    if (ts_ns - last < 250000000ull)
+        return;
+    __atomic_store_n(&g_last_latency_query_ns, ts_ns, __ATOMIC_RELAXED);
+
+    FrameShm *shm = g_shm;
+    if (!shm || shm->magic != SHM_MAGIC)
+        return;
+
+    VkLatencyTimingsFrameReportNV reports[64];
+    VkGetLatencyMarkerInfoNV info;
+    memset(&info, 0, sizeof(info));
+    info.sType = VK_STRUCTURE_TYPE_GET_LATENCY_MARKER_INFO_NV;
+    info.timingCount = 64;
+    info.pTimings = reports;
+
+    g_vkGetLatencyTimingsNV(g_device, pPresentInfo->pSwapchains[0], &info);
+
+    uint32_t latency_us = 0;
+    if (info.timingCount > 0) {
+        uint32_t count = info.timingCount > 64 ? 64 : info.timingCount;
+        for (uint32_t i = count; i > 0; --i) {
+            const VkLatencyTimingsFrameReportNV *r = &reports[i - 1];
+            uint64_t start_us = r->inputSampleTimeUs
+                                    ? r->inputSampleTimeUs
+                                    : (r->simStartTimeUs ? r->simStartTimeUs
+                                                         : r->renderSubmitStartTimeUs);
+            if (start_us > 0 && r->presentEndTimeUs > start_us) {
+                uint64_t delta_us = r->presentEndTimeUs - start_us;
+                if (delta_us <= 10000000ull) {
+                    latency_us = (uint32_t)delta_us;
+                    break;
+                }
+            }
+        }
+    }
+    __atomic_store_n(&shm->pc_latency_us, latency_us, __ATOMIC_RELEASE);
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL huxell_QueuePresentKHR(
     VkQueue queue, const VkPresentInfoKHR *pPresentInfo) {
     record_present();
+    if (g_low_latency_ext_enabled && g_shm) {
+        record_latency(queue, pPresentInfo, __atomic_load_n(&g_shm->last_present_ns, __ATOMIC_RELAXED));
+    }
     return g_next_present(queue, pPresentInfo); // pass through untouched
 }
 
@@ -142,7 +196,27 @@ static VKAPI_ATTR VkResult VKAPI_CALL huxell_CreateDevice(
         next_create = (PFN_vkCreateDevice)g_next_gipa(NULL, "vkCreateDevice");
     }
     if (!next_create) return VK_ERROR_INITIALIZATION_FAILED;
-    return next_create(physicalDevice, pCreateInfo, pAllocator, pDevice);
+    bool ll2 = false;
+    if (pCreateInfo && pCreateInfo->ppEnabledExtensionNames) {
+        for (uint32_t i = 0; i < pCreateInfo->enabledExtensionCount; ++i) {
+            if (pCreateInfo->ppEnabledExtensionNames[i] &&
+                strcmp(pCreateInfo->ppEnabledExtensionNames[i], VK_NV_LOW_LATENCY_2_EXTENSION_NAME) == 0) {
+                ll2 = true;
+                break;
+            }
+        }
+    }
+    VkResult res = next_create(physicalDevice, pCreateInfo, pAllocator, pDevice);
+    if (res == VK_SUCCESS && pDevice) {
+        g_device = *pDevice;
+        g_low_latency_ext_enabled = ll2;
+        if (ll2 && g_next_gdpa) {
+            g_vkGetLatencyTimingsNV = (PFN_vkGetLatencyTimingsNV)g_next_gdpa(*pDevice, "vkGetLatencyTimingsNV");
+        } else {
+            g_vkGetLatencyTimingsNV = NULL;
+        }
+    }
+    return res;
 }
 
 static VKAPI_ATTR void VKAPI_CALL huxell_DestroyDevice(VkDevice device, const VkAllocationCallbacks *pAllocator) {

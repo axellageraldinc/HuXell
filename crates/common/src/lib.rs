@@ -1,5 +1,6 @@
 //! Snapshot of all telemetry, collected once per poll tick.
 
+pub mod bg_snapshot;
 pub mod config;
 pub mod cpu;
 pub mod disk;
@@ -21,4 +22,5 @@ pub struct Telemetry {
     pub ram: Option<ram::RamInfo>,
     pub disk: Option<disk::DiskInfo>,
     pub frames: Option<FrameStats>,
+    pub pc_latency_ms: f32,
 }

@@ -27,7 +27,7 @@ const BUF_CAP: usize = 65536;
 
 const HEADER: &str = concat!(
     "timestamp_ms,elapsed_ms,game_pid,",
-    "fps_avg,fps_min,fps_max,fps_1pct_low,fps_0_1pct_low,",
+    "fps_avg,fps_min,fps_max,fps_1pct_low,fps_0_1pct_low,pc_latency_ms,",
     "ft_avg_ms,ft_min_ms,ft_max_ms,ft_p50_ms,ft_p95_ms,ft_p99_ms,ft_p99_9_ms,ft_stddev_ms,",
     "frame_count,stutter_2x_median_count,stutter_gt_33ms_count,stutter_gt_50ms_count,",
     "vram_used_mib,vram_free_mib,vram_total_mib,bar1_used_mib,bar1_free_mib,",
@@ -373,7 +373,7 @@ fn build_row(
 
     format!(
         "{timestamp_ms},{elapsed_ms},{game_pid},\
-{fps_avg},{fps_min},{fps_max},{fps_1l},{fps_01l},\
+{fps_avg},{fps_min},{fps_max},{fps_1l},{fps_01l},{pc_lat},\
 {ft_avg},{ft_min},{ft_max},{ft_p50},{ft_p95},{ft_p99},{ft_p999},{ft_sd},\
 {frame_count},{sp2x},{sp33},{sp50},\
 {vru},{vrf},{vrt},{bru},{brf},\
@@ -401,6 +401,11 @@ fn build_row(
         fps_max = fr.map(|s| f(inv_fps(s.ft_min_ms))).unwrap_or_default(),
         fps_1l = fr.map(|s| f(s.fps_1pct_low)).unwrap_or_default(),
         fps_01l = fr.map(|s| f(s.fps_0p1pct_low)).unwrap_or_default(),
+        pc_lat = if t.pc_latency_ms > 0.0 {
+            f(t.pc_latency_ms as f64)
+        } else {
+            String::new()
+        },
         ft_avg = fr.map(|s| f(s.ft_avg_ms)).unwrap_or_default(),
         ft_min = fr.map(|s| f(s.ft_min_ms)).unwrap_or_default(),
         ft_max = fr.map(|s| f(s.ft_max_ms)).unwrap_or_default(),
