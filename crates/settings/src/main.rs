@@ -1009,6 +1009,21 @@ fn apply_kde_shortcut(
         .args(["--file", "kwinrc", "--group", "Plugins", "--key", &enabled_key, "true"])
         .status();
 
+    // Update kglobalshortcutsrc directly so KGlobalAccel picks up the new binding
+    // (KWin's registerShortcut only sets the default on first registration).
+    let kglobal_val = format!("{hotkey},none,{description}");
+    let _ = std::process::Command::new("kwriteconfig6")
+        .args([
+            "--file",
+            "kglobalshortcutsrc",
+            "--group",
+            "kwin",
+            "--key",
+            action_title,
+            &kglobal_val,
+        ])
+        .status();
+
     let _ = std::process::Command::new("qdbus6")
         .args(["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", script_id])
         .status();
