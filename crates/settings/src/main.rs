@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, Color32, Margin, RichText, Rounding, Stroke, Vec2};
 use huxell_common::config::{Config, MetricEntry, MetricId, Orientation, Position};
+use huxell_common::gpu::{read_vram_page, ProcKind, VramPage};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -95,6 +96,7 @@ enum DaemonState {
 enum Tab {
     Overlay,
     Metrics,
+    Vram,
     Recording,
     Hotkeys,
 }
@@ -255,6 +257,8 @@ struct SettingsApp {
     recording_hotkey: Option<HotkeyTarget>,
     daemon_state: DaemonState,
     last_status_poll: Instant,
+    vram: Option<VramPage>,
+    last_vram_refresh: Instant,
     toast: Option<(String, Instant)>,
     available_outputs: Vec<String>,
 }
@@ -273,9 +277,16 @@ impl SettingsApp {
             recording_hotkey: None,
             daemon_state: query_daemon(),
             last_status_poll: Instant::now(),
+            vram: None,
+            last_vram_refresh: Instant::now(),
             toast: None,
             available_outputs: detect_connected_outputs(),
         }
+    }
+
+    fn refresh_vram(&mut self) {
+        self.vram = read_vram_page();
+        self.last_vram_refresh = Instant::now();
     }
 
     fn set_toast(&mut self, msg: impl Into<String>) {
@@ -374,6 +385,10 @@ impl eframe::App for SettingsApp {
             self.daemon_state = query_daemon();
             self.last_status_poll = Instant::now();
         }
+        // Live VRAM page: refresh every 2 s while the VRAM tab is open.
+        if self.tab == Tab::Vram && self.last_vram_refresh.elapsed() >= Duration::from_secs(2) {
+            self.refresh_vram();
+        }
         if let Some((_, t)) = self.toast {
             if t.elapsed() > Duration::from_secs(3) {
                 self.toast = None;
@@ -444,6 +459,7 @@ impl eframe::App for SettingsApp {
                 let nav_items = [
                     (Tab::Overlay, "Overlay"),
                     (Tab::Metrics, "Metrics"),
+                    (Tab::Vram, "VRAM"),
                     (Tab::Recording, "Recording"),
                     (Tab::Hotkeys, "Hotkeys"),
                 ];
@@ -464,6 +480,9 @@ impl eframe::App for SettingsApp {
                         .min_size(Vec2::new(ui.available_width(), 34.0));
                     if ui.add(btn).clicked() {
                         self.tab = tab;
+                        if tab == Tab::Vram {
+                            self.refresh_vram();
+                        }
                     }
                     ui.add_space(4.0);
                 }
@@ -552,6 +571,7 @@ impl eframe::App for SettingsApp {
                     match self.tab {
                         Tab::Overlay => self.ui_overlay(ui),
                         Tab::Metrics => self.ui_metrics(ui),
+                        Tab::Vram => self.ui_vram(ui),
                         Tab::Recording => self.ui_recording(ui),
                         Tab::Hotkeys => self.ui_hotkeys(ui),
                     }
@@ -645,19 +665,6 @@ impl SettingsApp {
                     }
                 });
             });
-            ui.add_space(8.0);
-
-            ui.horizontal(|ui| {
-                ui.label("Poll interval (ms)");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(egui::Slider::new(&mut self.cfg.poll_interval_ms, 100..=1000).step_by(50.0))
-                        .changed()
-                    {
-                        self.dirty = true;
-                    }
-                });
-            });
         });
     }
 
@@ -696,6 +703,250 @@ impl SettingsApp {
                 self.cfg.metrics.swap(a, b);
                 self.dirty = true;
             }
+        });
+
+        ui.add_space(14.0);
+        card_frame().show(ui, |ui| {
+            section_title(
+                ui,
+                "Sampling & Intervals",
+                Some("Update cadences for the overlay sensors, HUD text/graphs, and telemetry CSV."),
+            );
+
+            // Every control: label on the left, slider right-aligned.
+            ui.horizontal(|ui| {
+                ui.label("Poll interval (ms)");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Slider::new(&mut self.cfg.poll_interval_ms, 100..=1000).step_by(50.0))
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.label(
+                RichText::new("Sensor read tick for GPU, CPU, RAM, disk and telemetry rows.")
+                    .size(11.5)
+                    .color(TEXT_MUTED),
+            );
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("FPS / frametime text (ms)");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.cfg.frame_stats_interval_ms, 0..=2000)
+                                .step_by(50.0)
+                                .suffix(" ms (0 = poll rate)"),
+                        )
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Graph refresh (ms)");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Slider::new(&mut self.cfg.graph_interval_ms, 16..=2000))
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Graph history length (frames)");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.cfg.frametime_graph_samples, 30..=300)
+                                .suffix(" frames"),
+                        )
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Telemetry CSV rows (ms)");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.cfg.telemetry.interval_ms, 0..=5000)
+                                .step_by(250.0)
+                                .suffix(" ms (0 = poll rate)"),
+                        )
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.label(
+                RichText::new("One row per poll tick when 0 (effective minimum 250 ms).")
+                    .size(11.5)
+                    .color(TEXT_MUTED),
+            );
+        });
+    }
+
+    fn stat_tile(ui: &mut egui::Ui, title: &str, value: &str, hint: &str) {
+        egui::Frame::none()
+            .fill(BG_ELEVATED)
+            .rounding(Rounding::same(6.0))
+            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+            .inner_margin(Margin::same(12.0))
+            .show(ui, |ui| {
+                ui.set_min_width(150.0);
+                ui.label(RichText::new(title).size(11.5).color(TEXT_SECONDARY));
+                ui.add_space(2.0);
+                ui.label(RichText::new(value).size(15.0).strong().color(TEXT_PRIMARY));
+                if !hint.is_empty() {
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(hint).size(10.5).color(TEXT_MUTED));
+                }
+            });
+    }
+
+    fn proc_kind_color(kind: ProcKind) -> Color32 {
+        match kind {
+            ProcKind::Graphics => TEXT_SECONDARY,
+            ProcKind::Compute => ACCENT,
+            ProcKind::Both => STATUS_OK,
+        }
+    }
+
+    fn ui_vram(&mut self, ui: &mut egui::Ui) {
+        // Summary bar
+        card_frame().show(ui, |ui| {
+            section_title(
+                ui,
+                "VRAM Summary",
+                Some("Live GPU memory from NVML. Auto-refreshes every 2 s while this tab is open."),
+            );
+            match &self.vram {
+                None => {
+                    ui.label(
+                        RichText::new("No sample yet — NVIDIA NVML unavailable?")
+                            .size(12.5)
+                            .color(TEXT_MUTED),
+                    );
+                }
+                Some(p) => {
+                    let safe = p.free_mb.saturating_sub(1024);
+                    ui.horizontal(|ui| {
+                        Self::stat_tile(
+                            ui,
+                            "Total Used",
+                            &format!("{} / {} MiB", p.used_mb, p.total_mb),
+                            "",
+                        );
+                        ui.add_space(10.0);
+                        Self::stat_tile(ui, "Free", &format!("{} MiB", p.free_mb), "");
+                        ui.add_space(10.0);
+                        Self::stat_tile(
+                            ui,
+                            "Safe Game Budget",
+                            &format!("{} MiB", safe),
+                            "Free minus 1 GiB driver/VKD3D cushion",
+                        );
+                    });
+                }
+            }
+        });
+
+        // Top-10 table
+        ui.add_space(14.0);
+        card_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Top 10 VRAM Consumers")
+                        .size(15.0)
+                        .strong()
+                        .color(TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Refresh").size(12.5))
+                                .rounding(Rounding::same(6.0))
+                                .min_size(Vec2::new(90.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        self.refresh_vram();
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            let total_mb = self.vram.as_ref().map(|p| p.total_mb).unwrap_or(0);
+            let procs: Vec<huxell_common::gpu::VramProcess> = self
+                .vram
+                .as_ref()
+                .map(|p| p.procs.iter().take(10).cloned().collect())
+                .unwrap_or_default();
+
+            if procs.is_empty() {
+                ui.label(
+                    RichText::new(if self.vram.is_none() {
+                        "Waiting for the first sample..."
+                    } else {
+                        "No GPU processes found."
+                    })
+                    .size(12.5)
+                    .color(TEXT_MUTED),
+                );
+                return;
+            }
+
+            egui::Grid::new("vram_top10")
+                .num_columns(5)
+                .spacing([24.0, 6.0])
+                .show(ui, |ui| {
+                    let header = |ui: &mut egui::Ui, text: &str| {
+                        ui.label(RichText::new(text).size(11.5).color(TEXT_SECONDARY));
+                    };
+                    header(ui, "Process");
+                    header(ui, "PID");
+                    header(ui, "Type");
+                    header(ui, "VRAM (MiB)");
+                    header(ui, "% of Total");
+                    ui.end_row();
+
+                    for pr in &procs {
+                        ui.label(RichText::new(&pr.name).size(12.5).color(TEXT_PRIMARY));
+                        ui.label(RichText::new(pr.pid.to_string()).size(12.5).color(TEXT_MUTED));
+                        ui.label(
+                            RichText::new(pr.kind.label())
+                                .size(12.5)
+                                .color(Self::proc_kind_color(pr.kind)),
+                        );
+                        ui.label(RichText::new(format!("{}", pr.vram_mb)).size(12.5));
+                        let pct = if total_mb > 0 {
+                            pr.vram_mb as f32 * 100.0 / total_mb as f32
+                        } else {
+                            0.0
+                        };
+                        ui.label(
+                            RichText::new(format!("{pct:.1}%"))
+                                .size(12.5)
+                                .color(TEXT_SECONDARY),
+                        );
+                        ui.end_row();
+                    }
+                });
         });
     }
 

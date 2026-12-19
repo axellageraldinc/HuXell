@@ -77,6 +77,119 @@ pub struct GpuInfo {
     pub throttle_bits: u64,
 }
 
+/// Human-readable role of a process holding GPU memory. NVML reports two
+/// process lists (graphics + compute) on Linux; merged per PID, a process can
+/// appear in both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcKind {
+    Graphics,
+    Compute,
+    Both,
+}
+
+impl ProcKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProcKind::Graphics => "Graphics",
+            ProcKind::Compute => "Compute",
+            ProcKind::Both => "Graphics + Compute",
+        }
+    }
+}
+
+/// One process holding GPU memory, for the settings VRAM page.
+#[derive(Debug, Clone)]
+pub struct VramProcess {
+    pub pid: u32,
+    pub name: String,
+    pub vram_mb: u32,
+    pub kind: ProcKind,
+}
+
+/// One-page VRAM snapshot: device totals plus per-process usage (sorted desc).
+#[derive(Debug, Clone, Default)]
+pub struct VramPage {
+    pub used_mb: u32,
+    pub free_mb: u32,
+    pub total_mb: u32,
+    pub procs: Vec<VramProcess>,
+}
+
+/// Process display name from /proc; NVML only reports PIDs.
+fn proc_name(pid: u32) -> String {
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .map(|s| {
+            let s = s.trim().to_string();
+            if s.is_empty() {
+                format!("pid {pid}")
+            } else {
+                s
+            }
+        })
+        .unwrap_or_else(|_| format!("pid {pid}"))
+}
+
+fn used_mb(v: nvml_wrapper::enums::device::UsedGpuMemory) -> u32 {
+    match v {
+        nvml_wrapper::enums::device::UsedGpuMemory::Used(b) => (b / (1024 * 1024)) as u32,
+        nvml_wrapper::enums::device::UsedGpuMemory::Unavailable => 0,
+    }
+}
+
+/// Low-overhead VRAM page read for the settings UI: device totals plus the
+/// running graphics + compute process lists, deduplicated by PID.
+pub fn read_vram_page() -> Option<VramPage> {
+    let nvml = Nvml::init().ok()?;
+    let dev = nvml.device_by_index(0).ok()?;
+    let mem = dev.memory_info().ok()?;
+
+    // (vram_mb, graphics, compute) per PID.
+    let mut by_pid: std::collections::HashMap<u32, (u32, bool, bool)> =
+        std::collections::HashMap::new();
+    for p in dev.running_graphics_processes().unwrap_or_default() {
+        let mb = used_mb(p.used_gpu_memory);
+        by_pid
+            .entry(p.pid)
+            .and_modify(|e| {
+                e.1 = true;
+                e.0 = e.0.max(mb);
+            })
+            .or_insert((mb, true, false));
+    }
+    for p in dev.running_compute_processes().unwrap_or_default() {
+        let mb = used_mb(p.used_gpu_memory);
+        by_pid
+            .entry(p.pid)
+            .and_modify(|e| {
+                e.2 = true;
+                e.0 = e.0.max(mb);
+            })
+            .or_insert((mb, false, true));
+    }
+
+    let mut procs: Vec<VramProcess> = by_pid
+        .into_iter()
+        .map(|(pid, (mb, g, c))| VramProcess {
+            name: proc_name(pid),
+            pid,
+            vram_mb: mb,
+            kind: match (g, c) {
+                (true, false) => ProcKind::Graphics,
+                (false, true) => ProcKind::Compute,
+                _ => ProcKind::Both,
+            },
+        })
+        .collect();
+    procs.sort_by(|a, b| b.vram_mb.cmp(&a.vram_mb).then(a.pid.cmp(&b.pid)));
+
+    Some(VramPage {
+        used_mb: (mem.used / (1024 * 1024)) as u32,
+        free_mb: (mem.free / (1024 * 1024)) as u32,
+        total_mb: (mem.total / (1024 * 1024)) as u32,
+        procs,
+    })
+}
+
 pub struct GpuReader {
     nvml: Option<Nvml>,
     /// PCIe link gen/width never change while the driver is up; read once.
@@ -230,4 +343,21 @@ pub fn read_gpu_static() -> Option<GpuStaticInfo> {
             .unwrap_or(0.0),
         power_limit_w: dev.power_management_limit().map(|mw| mw as f32 / 1000.0).unwrap_or(0.0),
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vram_page_sorts_desc_and_reads_totals() {
+        if let Some(p) = read_vram_page() {
+            assert!(p.total_mb > 0);
+            for w in p.procs.windows(2) {
+                assert!(w[0].vram_mb >= w[1].vram_mb, "procs not sorted desc");
+            }
+            for pr in &p.procs {
+                assert!(!pr.name.is_empty());
+            }
+        }
+    }
 }
