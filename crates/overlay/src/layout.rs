@@ -11,6 +11,8 @@ pub enum Category {
     Ram,
     Rec,
     Log,
+    Vid,
+    Toast,
 }
 
 #[derive(Debug, Clone)]
@@ -29,7 +31,14 @@ pub struct LayoutPlan {
 }
 
 impl LayoutPlan {
-    pub fn build(cfg: &Config, t: &Telemetry, metrics_active: bool, video_active: bool) -> Self {
+    pub fn build(
+        cfg: &Config,
+        t: &Telemetry,
+        metrics_active: bool,
+        video_active: bool,
+        vid_active: bool,
+        toast: Option<&str>,
+    ) -> Self {
         let mut items = Vec::new();
         let mut has_graph = false;
         let has_game_frames = t.frames.is_some();
@@ -217,6 +226,25 @@ impl LayoutPlan {
                 value: "LOG".into(),
                 category: Category::Log,
             });
+        }
+        if vid_active {
+            items.push(LayoutItem {
+                label: "●".into(),
+                value: "VID".into(),
+                category: Category::Vid,
+            });
+        }
+
+        // Transient toast (screenshot saved, recording started/stopped, …)
+        if let Some(msg) = toast {
+            items.insert(
+                0,
+                LayoutItem {
+                    label: msg.to_string(),
+                    value: String::new(),
+                    category: Category::Toast,
+                },
+            );
         }
 
         // Fallback so an enabled-but-empty HUD still renders something visible

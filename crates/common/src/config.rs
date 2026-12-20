@@ -90,6 +90,12 @@ pub struct Config {
     /// Global shortcut for `huxell-ctl telemetry-toggle`, written into the KWin script.
     #[serde(default = "default_hotkey_telemetry")]
     pub hotkey_telemetry: String,
+    /// Global shortcut for `huxell-ctl screenshot`, written into the KWin script.
+    #[serde(default = "default_hotkey_screenshot")]
+    pub hotkey_screenshot: String,
+    /// Global shortcut for `huxell-ctl record-toggle`, written into the KWin script.
+    #[serde(default = "default_hotkey_recording")]
+    pub hotkey_recording: String,
     pub poll_interval_ms: u64,
     /// FPS/frametime text update interval. 0 = follow `poll_interval_ms`.
     pub frame_stats_interval_ms: u64,
@@ -97,6 +103,63 @@ pub struct Config {
     pub frametime_graph_samples: usize,
     pub metrics: Vec<MetricEntry>,
     pub telemetry: TelemetryConfig,
+    /// Screenshot + standalone (video-only) capture driven by gpu-screen-recorder.
+    pub capture: CaptureConfig,
+}
+
+/// On-demand screenshot & standalone recording settings (all gsr-backed).
+/// Zero overhead when nothing is triggered — gsr is only spawned on hotkey press.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptureConfig {
+    /// Directory for screenshots. `~` is expanded; created on demand.
+    pub screenshot_dir: String,
+    /// Screenshot file extension (`png` or `jpg`).
+    pub screenshot_format: String,
+    /// Directory for standalone recordings. `~` is expanded; created on demand.
+    pub video_dir: String,
+    /// Monitor/output passed to `gpu-screen-recorder -w`. Empty = fall back to
+    /// `telemetry.video_output` (then `"DP-3"`).
+    pub capture_output: String,
+    /// Target recording framerate (`-f`).
+    pub video_fps: u32,
+    /// Video codec (`-k`, e.g. `"hevc"`, `"h264"`, `"av1"`).
+    pub video_codec: String,
+    /// Video quality preset (`-q`, e.g. `"very_high"`, `"ultra"`).
+    pub video_quality: String,
+    /// Record audio from `audio_source` into standalone recordings.
+    pub record_audio: bool,
+    /// Audio source for `-a` (e.g. `"default_output"`, `"default_input"`).
+    pub audio_source: String,
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        CaptureConfig {
+            screenshot_dir: "~/Pictures/huxell".to_string(),
+            screenshot_format: "png".to_string(),
+            video_dir: "~/Videos/huxell".to_string(),
+            capture_output: String::new(),
+            video_fps: 60,
+            video_codec: "hevc".to_string(),
+            video_quality: "very_high".to_string(),
+            record_audio: true,
+            audio_source: "default_output".to_string(),
+        }
+    }
+}
+
+impl CaptureConfig {
+    /// Effective `-w` capture target for screenshots/standalone recordings.
+    pub fn effective_output(&self, telemetry: &TelemetryConfig) -> String {
+        if !self.capture_output.is_empty() {
+            self.capture_output.clone()
+        } else if !telemetry.video_output.is_empty() {
+            telemetry.video_output.clone()
+        } else {
+            "DP-3".to_string()
+        }
+    }
 }
 
 /// Ultra-lightweight per-session telemetry logging (all off by default).
@@ -147,6 +210,14 @@ fn default_hotkey_telemetry() -> String {
     "Alt+F11".to_string()
 }
 
+fn default_hotkey_screenshot() -> String {
+    "Alt+F10".to_string()
+}
+
+fn default_hotkey_recording() -> String {
+    "Alt+F9".to_string()
+}
+
 impl Default for Config {
     fn default() -> Self {
         let default_order = [
@@ -179,11 +250,14 @@ impl Default for Config {
             auto_show_on_game: true,
             hotkey_toggle: "Alt+F12".to_string(),
             hotkey_telemetry: default_hotkey_telemetry(),
+            hotkey_screenshot: default_hotkey_screenshot(),
+            hotkey_recording: default_hotkey_recording(),
             poll_interval_ms: 250,
             frame_stats_interval_ms: 0,
             graph_interval_ms: 100,
             frametime_graph_samples: 120,
             telemetry: TelemetryConfig::default(),
+            capture: CaptureConfig::default(),
             metrics: default_order
                 .into_iter()
                 .map(|id| MetricEntry {

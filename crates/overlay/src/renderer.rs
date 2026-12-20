@@ -15,6 +15,8 @@ fn category_label_color(cat: Category) -> Color {
         Category::Ram => Color::from_rgba8(192, 132, 252, 255),  // lavender purple
         Category::Rec => Color::from_rgba8(248, 113, 113, 255),  // recording red
         Category::Log => Color::from_rgba8(251, 191, 36, 255),   // logging amber
+        Category::Vid => Color::from_rgba8(45, 212, 191, 255),   // standalone recording teal
+        Category::Toast => Color::from_rgba8(244, 246, 250, 255), // toast white
     }
 }
 

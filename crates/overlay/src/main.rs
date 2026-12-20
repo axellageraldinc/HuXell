@@ -12,8 +12,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use huxell_common::config::{Config, Position};
+use huxell_common::recorder::{
+    capture_timestamp, expand_tilde, spawn_screenshot, GsrRecorder, VideoParams,
+};
 use huxell_common::{cpu::CpuReader, gpu::GpuReader, shm, Telemetry};
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+
+const TOAST_SECS: Duration = Duration::from_secs(3);
+
+/// vraxell writes this lock while plasmashell (and with it the Plasma
+/// notification daemon) is paused for a game.
+fn vraxell_active() -> bool {
+    std::path::Path::new("/tmp/vraxell-gaming.lock").exists()
+}
 
 fn now_ns() -> u64 {
     shm::mono_now_ns()
@@ -116,6 +127,8 @@ fn main() {
     );
 
     let telemetry_toggle_req = Arc::new(AtomicBool::new(false));
+    let screenshot_req = Arc::new(AtomicBool::new(false));
+    let record_toggle_req = Arc::new(AtomicBool::new(false));
 
     // Control command thread
     {
@@ -123,6 +136,8 @@ fn main() {
         let shown_flag = Arc::clone(&shown_flag);
         let quit = Arc::clone(&quit);
         let telemetry_toggle_req = Arc::clone(&telemetry_toggle_req);
+        let screenshot_req = Arc::clone(&screenshot_req);
+        let record_toggle_req = Arc::clone(&record_toggle_req);
         let cfg_path = config_path.clone();
         std::thread::spawn(move || {
             let server = match control::ControlServer::new(cfg_path) {
@@ -146,6 +161,12 @@ fn main() {
                         }
                         control::Command::TelemetryToggle => {
                             telemetry_toggle_req.store(true, Ordering::Relaxed);
+                        }
+                        control::Command::Screenshot => {
+                            screenshot_req.store(true, Ordering::Relaxed);
+                        }
+                        control::Command::RecordToggle => {
+                            record_toggle_req.store(true, Ordering::Relaxed);
                         }
                         control::Command::Show => *vis = Visibility::ForcedOn,
                         control::Command::Hide => *vis = Visibility::ForcedOff,
@@ -172,6 +193,13 @@ fn main() {
     let mut last_graph = Instant::now() - Duration::from_secs(10);
     let mut game_active = false;
     let mut cached_renderer: Option<renderer::Renderer> = renderer::Renderer::new(cfg.font_size);
+
+    // On-demand capture state (screenshot + standalone recording). All `None`
+    // when idle: zero overhead, gsr is only spawned on hotkey press.
+    let mut toast: Option<(String, Instant)> = None;
+    let mut screenshot_child: Option<std::process::Child> = None;
+    let mut screenshot_path: Option<PathBuf> = None;
+    let mut standalone_rec: Option<GsrRecorder> = None;
 
     let mut wl = match wayland::WaylandState::connect() {
         Some(w) => w,
@@ -226,7 +254,9 @@ fn main() {
                         }
                     }
                     let curr_rec_state = recording_state(&logger, &cfg);
-                    notify_recording_change(prev_rec_state, curr_rec_state);
+                    if let Some(msg) = notify_recording_change(prev_rec_state, curr_rec_state) {
+                        toast = Some((msg, Instant::now()));
+                    }
                     prev_rec_state = curr_rec_state;
                 }
             }
@@ -243,8 +273,102 @@ fn main() {
                 logger = huxell_common::logger::TelemetryLogger::start(&cfg.telemetry, &cfg);
             }
             let curr_rec_state = recording_state(&logger, &cfg);
-            notify_recording_change(prev_rec_state, curr_rec_state);
+            if let Some(msg) = notify_recording_change(prev_rec_state, curr_rec_state) {
+                toast = Some((msg, Instant::now()));
+            }
             prev_rec_state = curr_rec_state;
+        }
+
+        // Toast expiry
+        if let Some((_, t)) = &toast {
+            if t.elapsed() >= TOAST_SECS {
+                toast = None;
+            }
+        }
+
+        // Screenshot hotkey: spawn one-shot gpu-screen-recorder, toast on completion
+        if screenshot_req.swap(false, Ordering::Relaxed) {
+            let fmt = if cfg.capture.screenshot_format.eq_ignore_ascii_case("jpg") {
+                "jpg"
+            } else {
+                "png"
+            };
+            let dir = expand_tilde(&cfg.capture.screenshot_dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join(format!("huxell_{}.{fmt}", capture_timestamp()));
+            let target = cfg.capture.effective_output(&cfg.telemetry);
+            screenshot_path = Some(path.clone());
+            match spawn_screenshot(&target, &path) {
+                Some(child) => {
+                    screenshot_child = Some(child);
+                    toast = Some(("Screenshot capturing...".to_string(), Instant::now()));
+                }
+                None => {
+                    screenshot_path = None;
+                    toast = Some(("Screenshot failed".to_string(), Instant::now()));
+                }
+            }
+        }
+        // Reap finished screenshot and toast the result
+        if let Some(child) = screenshot_child.as_mut() {
+            if let Ok(Some(_)) = child.try_wait() {
+                screenshot_child = None;
+                let name = screenshot_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let saved = screenshot_path
+                    .as_ref()
+                    .map(|p| p.exists())
+                    .unwrap_or(false);
+                screenshot_path = None;
+                toast = Some((
+                    if saved {
+                        format!("Screenshot saved: {name}")
+                    } else {
+                        "Screenshot failed".to_string()
+                    },
+                    Instant::now(),
+                ));
+            }
+        }
+
+        // Standalone recording hotkey: video-only capture (no telemetry logging)
+        if record_toggle_req.swap(false, Ordering::Relaxed) {
+            if standalone_rec.is_some() {
+                let name = standalone_rec
+                    .as_ref()
+                    .and_then(|r| r.output_path().file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                standalone_rec = None; // Drop sends SIGINT -> MP4 moov finalize
+                toast = Some((format!("Recording saved: {name}"), Instant::now()));
+            } else if logger.is_some() && cfg.telemetry.record_video {
+                toast = Some((
+                    "Telemetry video already recording".to_string(),
+                    Instant::now(),
+                ));
+            } else {
+                let dir = expand_tilde(&cfg.capture.video_dir);
+                let _ = std::fs::create_dir_all(&dir);
+                let path = dir.join(format!("huxell_{}.mp4", capture_timestamp()));
+                let params = VideoParams::from_capture(&cfg.capture, &cfg.telemetry);
+                match GsrRecorder::start_with_params(&params, &path) {
+                    Some(rec) => {
+                        let name = rec
+                            .output_path()
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        standalone_rec = Some(rec);
+                        toast = Some((format!("Recording started: {name}"), Instant::now()));
+                    }
+                    None => {
+                        toast = Some(("Recording failed".to_string(), Instant::now()));
+                    }
+                }
+            }
         }
 
         // Rebuild cached font renderer only if font_size changed
@@ -344,7 +468,14 @@ fn main() {
             match *vis {
                 Visibility::ForcedOn => true,
                 Visibility::ForcedOff => false,
-                Visibility::Auto => !cfg.auto_show_on_game || game_active,
+                Visibility::Auto => {
+                    !cfg.auto_show_on_game
+                        || game_active
+                        // Toasts and standalone recording must be visible even
+                        // when the HUD would otherwise be hidden.
+                        || toast.is_some()
+                        || standalone_rec.is_some()
+                }
             }
         };
 
@@ -368,7 +499,15 @@ fn main() {
         if shown {
             let t = telemetry.lock().unwrap().clone();
             let (metrics_active, video_active) = prev_rec_state;
-            let plan = layout::LayoutPlan::build(&cfg, &t, metrics_active, video_active);
+            let toast_msg = toast.as_ref().map(|(m, _)| m.as_str());
+            let plan = layout::LayoutPlan::build(
+                &cfg,
+                &t,
+                metrics_active,
+                video_active,
+                standalone_rec.is_some(),
+                toast_msg,
+            );
             if let Some(r) = &cached_renderer {
                 let pixmap = r.render(
                     &plan,
@@ -393,6 +532,8 @@ fn main() {
         }
     }
 
+    // Finalize any in-flight standalone recording (SIGINT -> moov atom)
+    drop(standalone_rec);
     notify_recording_change(prev_rec_state, (false, false));
     wl.hide();
     wl.roundtrip();
@@ -408,9 +549,12 @@ fn recording_state(
     (metrics, video)
 }
 
-fn notify_recording_change(prev: (bool, bool), curr: (bool, bool)) {
+/// Fire the desktop notification for a recording-state change (skipped while
+/// vraxell has plasmashell paused — the in-overlay toast covers that case)
+/// and return the toast message for the overlay itself.
+fn notify_recording_change(prev: (bool, bool), curr: (bool, bool)) -> Option<String> {
     if prev == curr {
-        return;
+        return None;
     }
     let (pm, pv) = prev;
     let (cm, cv) = curr;
@@ -424,9 +568,12 @@ fn notify_recording_change(prev: (bool, bool), curr: (bool, bool)) {
             (false, true) => ("HuXell Video Started", "Video recording active"),
             (false, false) => unreachable!(),
         };
-        let _ = std::process::Command::new("notify-send")
-            .args(["-a", "HuXell", "-t", "2500", title, body])
-            .spawn();
+        if !vraxell_active() {
+            let _ = std::process::Command::new("notify-send")
+                .args(["-a", "HuXell", "-t", "2500", title, body])
+                .spawn();
+        }
+        return Some(title.to_string());
     }
 
     let m_stop = pm && !cm;
@@ -438,8 +585,12 @@ fn notify_recording_change(prev: (bool, bool), curr: (bool, bool)) {
             (false, true) => ("HuXell Video Stopped", "Video recording saved"),
             (false, false) => unreachable!(),
         };
-        let _ = std::process::Command::new("notify-send")
-            .args(["-a", "HuXell", "-t", "2500", title, body])
-            .spawn();
+        if !vraxell_active() {
+            let _ = std::process::Command::new("notify-send")
+                .args(["-a", "HuXell", "-t", "2500", title, body])
+                .spawn();
+        }
+        return Some(title.to_string());
     }
+    None
 }

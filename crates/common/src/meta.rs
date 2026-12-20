@@ -41,7 +41,7 @@ fn epoch_ms_now() -> u64 {
 }
 
 /// Days since Unix epoch -> (y, m, d) — Howard Hinnant's civil_from_days.
-fn civil_from_days(z: i64) -> (i64, u64, u64) {
+pub fn civil_from_days(z: i64) -> (i64, u64, u64) {
     let z = z + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
     let doe = (z - era * 146097) as u64; // [0, 146096]

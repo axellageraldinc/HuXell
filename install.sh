@@ -24,6 +24,8 @@ echo "==> Installing systemd user units..."
 install -Dm644 "$ROOT/systemd/huxell.service" "$HOME/.config/systemd/user/huxell.service"
 install -Dm644 "$ROOT/systemd/huxell-toggle.service" "$HOME/.config/systemd/user/huxell-toggle.service"
 install -Dm644 "$ROOT/systemd/huxell-telemetry-toggle.service" "$HOME/.config/systemd/user/huxell-telemetry-toggle.service"
+install -Dm644 "$ROOT/systemd/huxell-screenshot.service" "$HOME/.config/systemd/user/huxell-screenshot.service"
+install -Dm644 "$ROOT/systemd/huxell-recording-toggle.service" "$HOME/.config/systemd/user/huxell-recording-toggle.service"
 
 echo "==> Installing app icon and desktop entry..."
 install -Dm644 "$ROOT/assets/huxell-icon.png" \
@@ -99,6 +101,64 @@ if command -v kwriteconfig6 >/dev/null 2>&1; then
     kwriteconfig6 --file kwinrc --group Plugins --key huxelltelemetryEnabled true || true
 fi
 
+echo "==> Installing KDE Plasma 6 screenshot hotkey script (default: Alt+F10)..."
+SHOT_SCRIPT_DIR="$HOME/.local/share/kwin/scripts/huxellscreenshot"
+mkdir -p "$SHOT_SCRIPT_DIR/contents/code"
+cat <<'EOF' > "$SHOT_SCRIPT_DIR/metadata.json"
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Authors": [{ "Name": "HuXell" }],
+        "Description": "Global hotkey to take a HuXell screenshot",
+        "Id": "huxellscreenshot",
+        "Name": "HuXell Screenshot",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}
+EOF
+cat <<'EOF' > "$SHOT_SCRIPT_DIR/contents/code/main.js"
+registerShortcut("Take HuXell Screenshot", "Take a HuXell screenshot", "Alt+F10", function() {
+    callDBus("org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+             "org.freedesktop.systemd1.Manager", "StartUnit",
+             "huxell-screenshot.service", "replace");
+});
+EOF
+
+if command -v kwriteconfig6 >/dev/null 2>&1; then
+    kwriteconfig6 --file kwinrc --group Plugins --key huxellscreenshotEnabled true || true
+fi
+
+echo "==> Installing KDE Plasma 6 standalone recording hotkey script (default: Alt+F9)..."
+REC_SCRIPT_DIR="$HOME/.local/share/kwin/scripts/huxellrecording"
+mkdir -p "$REC_SCRIPT_DIR/contents/code"
+cat <<'EOF' > "$REC_SCRIPT_DIR/metadata.json"
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Authors": [{ "Name": "HuXell" }],
+        "Description": "Global hotkey to start or stop standalone HuXell video recording",
+        "Id": "huxellrecording",
+        "Name": "HuXell Recording Toggle",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}
+EOF
+cat <<'EOF' > "$REC_SCRIPT_DIR/contents/code/main.js"
+registerShortcut("Toggle HuXell Recording", "Start or stop standalone HuXell video recording", "Alt+F9", function() {
+    callDBus("org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+             "org.freedesktop.systemd1.Manager", "StartUnit",
+             "huxell-recording-toggle.service", "replace");
+});
+EOF
+
+if command -v kwriteconfig6 >/dev/null 2>&1; then
+    kwriteconfig6 --file kwinrc --group Plugins --key huxellrecordingEnabled true || true
+fi
+
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload
     systemctl --user enable --now huxell.service
@@ -110,6 +170,10 @@ if command -v qdbus6 >/dev/null 2>&1; then
     qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$SCRIPT_DIR/contents/code/main.js" huxelltoggle >/dev/null 2>&1 || true
     qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript huxelltelemetry >/dev/null 2>&1 || true
     qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$TEL_SCRIPT_DIR/contents/code/main.js" huxelltelemetry >/dev/null 2>&1 || true
+    qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript huxellscreenshot >/dev/null 2>&1 || true
+    qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$SHOT_SCRIPT_DIR/contents/code/main.js" huxellscreenshot >/dev/null 2>&1 || true
+    qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript huxellrecording >/dev/null 2>&1 || true
+    qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$REC_SCRIPT_DIR/contents/code/main.js" huxellrecording >/dev/null 2>&1 || true
     qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.start >/dev/null 2>&1 || true
     qdbus6 org.kde.KWin /KWin org.kde.KWin.reconfigure >/dev/null 2>&1 || true
 fi

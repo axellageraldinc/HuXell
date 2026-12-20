@@ -105,6 +105,8 @@ enum Tab {
 enum HotkeyTarget {
     Overlay,
     Telemetry,
+    Screenshot,
+    Recording,
 }
 
 fn send_ctl(cmd: &str) -> Option<String> {
@@ -254,6 +256,8 @@ struct SettingsApp {
     dirty: bool,
     overlay_hotkey_dirty: bool,
     telemetry_hotkey_dirty: bool,
+    screenshot_hotkey_dirty: bool,
+    recording_hotkey_dirty: bool,
     recording_hotkey: Option<HotkeyTarget>,
     daemon_state: DaemonState,
     last_status_poll: Instant,
@@ -274,6 +278,8 @@ impl SettingsApp {
             dirty: false,
             overlay_hotkey_dirty: false,
             telemetry_hotkey_dirty: false,
+            screenshot_hotkey_dirty: false,
+            recording_hotkey_dirty: false,
             recording_hotkey: None,
             daemon_state: query_daemon(),
             last_status_poll: Instant::now(),
@@ -320,6 +326,28 @@ impl SettingsApp {
                 &self.cfg.hotkey_telemetry,
             );
             self.telemetry_hotkey_dirty = false;
+        }
+        if self.screenshot_hotkey_dirty {
+            apply_kde_shortcut(
+                "huxellscreenshot",
+                "HuXell Screenshot",
+                "Global hotkey to take a HuXell screenshot",
+                "Take HuXell Screenshot",
+                "huxell-screenshot.service",
+                &self.cfg.hotkey_screenshot,
+            );
+            self.screenshot_hotkey_dirty = false;
+        }
+        if self.recording_hotkey_dirty {
+            apply_kde_shortcut(
+                "huxellrecording",
+                "HuXell Recording Toggle",
+                "Global hotkey to start or stop standalone HuXell recording",
+                "Toggle HuXell Recording",
+                "huxell-recording-toggle.service",
+                &self.cfg.hotkey_recording,
+            );
+            self.recording_hotkey_dirty = false;
         }
         self.set_toast("Saved");
     }
@@ -426,6 +454,14 @@ impl eframe::App for SettingsApp {
                         HotkeyTarget::Telemetry => {
                             self.cfg.hotkey_telemetry = s;
                             self.telemetry_hotkey_dirty = true;
+                        }
+                        HotkeyTarget::Screenshot => {
+                            self.cfg.hotkey_screenshot = s;
+                            self.screenshot_hotkey_dirty = true;
+                        }
+                        HotkeyTarget::Recording => {
+                            self.cfg.hotkey_recording = s;
+                            self.recording_hotkey_dirty = true;
                         }
                     }
                     self.dirty = true;
@@ -1115,6 +1151,190 @@ impl SettingsApp {
                 });
             });
         }
+
+        ui.add_space(14.0);
+        card_frame().show(ui, |ui| {
+            section_title(
+                ui,
+                "Capture & Standalone Recording",
+                Some("On-demand screenshot and video-only recording via gpu-screen-recorder. Zero overhead when idle."),
+            );
+
+            ui.horizontal(|ui| {
+                ui.label("Take Screenshot");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new("Capture Now")
+                                .rounding(Rounding::same(6.0))
+                                .min_size(Vec2::new(110.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        let _ = send_ctl("screenshot");
+                        self.set_toast("Screenshot triggered");
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Screenshot format");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut fmt = self.cfg.capture.screenshot_format.as_str();
+                    if segmented_choice(
+                        ui,
+                        &mut fmt,
+                        &[("png", "PNG"), ("jpg", "JPG")],
+                    ) {
+                        self.cfg.capture.screenshot_format = fmt.to_string();
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Screenshot folder");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.cfg.capture.screenshot_dir)
+                                .desired_width(180.0),
+                        )
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Video folder");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.cfg.capture.video_dir)
+                                .desired_width(180.0),
+                        )
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Output / Monitor");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut options = self.available_outputs.clone();
+                    options.insert(0, String::new());
+                    egui::ComboBox::from_id_source("capture_output")
+                        .selected_text(if self.cfg.capture.capture_output.is_empty() {
+                            format!("Auto ({})", self.cfg.telemetry.video_output)
+                        } else {
+                            self.cfg.capture.capture_output.clone()
+                        })
+                        .width(140.0)
+                        .show_ui(ui, |ui| {
+                            for opt in &options {
+                                let label = if opt.is_empty() {
+                                    format!("Auto ({})", self.cfg.telemetry.video_output)
+                                } else {
+                                    opt.clone()
+                                };
+                                if ui
+                                    .selectable_value(
+                                        &mut self.cfg.capture.capture_output,
+                                        opt.clone(),
+                                        label,
+                                    )
+                                    .changed()
+                                {
+                                    self.dirty = true;
+                                }
+                            }
+                        });
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Framerate (FPS)");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.cfg.capture.video_fps, 30..=120)
+                                .step_by(10.0),
+                        )
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Codec");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut codec = self.cfg.capture.video_codec.as_str();
+                    if segmented_choice(
+                        ui,
+                        &mut codec,
+                        &[("hevc", "HEVC"), ("h264", "H.264"), ("av1", "AV1")],
+                    ) {
+                        self.cfg.capture.video_codec = codec.to_string();
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Quality");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let mut qual = self.cfg.capture.video_quality.as_str();
+                    if segmented_choice(
+                        ui,
+                        &mut qual,
+                        &[
+                            ("medium", "Medium"),
+                            ("high", "High"),
+                            ("very_high", "Very High"),
+                            ("ultra", "Ultra"),
+                        ],
+                    ) {
+                        self.cfg.capture.video_quality = qual.to_string();
+                        self.dirty = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.label("Record audio");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.checkbox(&mut self.cfg.capture.record_audio, "").changed() {
+                        self.dirty = true;
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Use the Standalone Recording hotkey (or huxell-ctl record-toggle) to start/stop video-only recording.")
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                );
+            });
+        });
     }
 
     fn ui_hotkeys(&mut self, ui: &mut egui::Ui) {
@@ -1192,6 +1412,82 @@ impl SettingsApp {
                             None
                         } else {
                             Some(HotkeyTarget::Telemetry)
+                        };
+                    }
+                });
+            });
+
+            ui.add_space(14.0);
+            ui.separator();
+            ui.add_space(14.0);
+
+            // Screenshot Hotkey
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Screenshot Hotkey").size(13.5).color(TEXT_PRIMARY));
+                    ui.label(
+                        RichText::new("Capture a single screenshot with gpu-screen-recorder")
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let listening = self.recording_hotkey == Some(HotkeyTarget::Screenshot);
+                    let label = if listening {
+                        "Press keys...".to_string()
+                    } else {
+                        self.cfg.hotkey_screenshot.clone()
+                    };
+                    let btn = egui::Button::new(label)
+                        .fill(if listening { ACCENT_SOFT } else { BG_ELEVATED })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if listening { ACCENT } else { BORDER_SUBTLE },
+                        ))
+                        .min_size(Vec2::new(130.0, 32.0));
+                    if ui.add(btn).clicked() {
+                        self.recording_hotkey = if listening {
+                            None
+                        } else {
+                            Some(HotkeyTarget::Screenshot)
+                        };
+                    }
+                });
+            });
+
+            ui.add_space(14.0);
+            ui.separator();
+            ui.add_space(14.0);
+
+            // Standalone Recording Hotkey
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Standalone Recording Hotkey").size(13.5).color(TEXT_PRIMARY));
+                    ui.label(
+                        RichText::new("Start or stop video-only recording (no telemetry logging)")
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let listening = self.recording_hotkey == Some(HotkeyTarget::Recording);
+                    let label = if listening {
+                        "Press keys...".to_string()
+                    } else {
+                        self.cfg.hotkey_recording.clone()
+                    };
+                    let btn = egui::Button::new(label)
+                        .fill(if listening { ACCENT_SOFT } else { BG_ELEVATED })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if listening { ACCENT } else { BORDER_SUBTLE },
+                        ))
+                        .min_size(Vec2::new(130.0, 32.0));
+                    if ui.add(btn).clicked() {
+                        self.recording_hotkey = if listening {
+                            None
+                        } else {
+                            Some(HotkeyTarget::Recording)
                         };
                     }
                 });

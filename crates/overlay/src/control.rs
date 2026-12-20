@@ -11,6 +11,8 @@ pub const SOCKET_PATH: &str = "/tmp/huxell.sock";
 pub enum Command {
     Toggle,
     TelemetryToggle,
+    Screenshot,
+    RecordToggle,
     Show,
     Hide,
     Auto,
@@ -23,6 +25,8 @@ impl Command {
         match s.trim() {
             "toggle" => Some(Command::Toggle),
             "telemetry-toggle" => Some(Command::TelemetryToggle),
+            "screenshot" => Some(Command::Screenshot),
+            "record-toggle" => Some(Command::RecordToggle),
             "show" => Some(Command::Show),
             "hide" => Some(Command::Hide),
             "auto" => Some(Command::Auto),
@@ -108,6 +112,8 @@ mod tests {
     fn parses_commands() {
         assert_eq!(Command::parse("toggle\n"), Some(Command::Toggle));
         assert_eq!(Command::parse("telemetry-toggle\n"), Some(Command::TelemetryToggle));
+        assert_eq!(Command::parse("screenshot"), Some(Command::Screenshot));
+        assert_eq!(Command::parse(" record-toggle "), Some(Command::RecordToggle));
         assert_eq!(Command::parse("show"), Some(Command::Show));
         assert_eq!(Command::parse(" hide "), Some(Command::Hide));
         assert_eq!(Command::parse("quit"), Some(Command::Quit));

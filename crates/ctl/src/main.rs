@@ -5,14 +5,26 @@ use std::os::unix::net::UnixStream;
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_else(|| {
-        eprintln!("usage: huxell-ctl <toggle|telemetry-toggle|show|hide|auto|status|quit>");
+        eprintln!(
+            "usage: huxell-ctl <toggle|telemetry-toggle|screenshot|record-toggle|show|hide|auto|status|quit>"
+        );
         std::process::exit(2);
     });
     if !matches!(
         arg.as_str(),
-        "toggle" | "telemetry-toggle" | "show" | "hide" | "auto" | "status" | "quit"
+        "toggle"
+            | "telemetry-toggle"
+            | "screenshot"
+            | "record-toggle"
+            | "show"
+            | "hide"
+            | "auto"
+            | "status"
+            | "quit"
     ) {
-        eprintln!("usage: huxell-ctl <toggle|telemetry-toggle|show|hide|auto|status|quit>");
+        eprintln!(
+            "usage: huxell-ctl <toggle|telemetry-toggle|screenshot|record-toggle|show|hide|auto|status|quit>"
+        );
         std::process::exit(2);
     }
     let mut stream = match UnixStream::connect("/tmp/huxell.sock") {

@@ -1,0 +1,6 @@
+[Unit]
+Description=Toggle Standalone HuXell Video Recording
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/huxell-ctl record-toggle

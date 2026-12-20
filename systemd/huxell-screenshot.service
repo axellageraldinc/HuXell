@@ -1,0 +1,6 @@
+[Unit]
+Description=Take HuXell Screenshot
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/huxell-ctl screenshot
