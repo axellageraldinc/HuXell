@@ -109,6 +109,20 @@ enum HotkeyTarget {
     Recording,
 }
 
+/// Which config field a folder picker is filling in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FolderField {
+    Screenshot,
+    Video,
+    Telemetry,
+}
+
+/// A running native folder chooser (spawned async so the UI never blocks).
+struct FolderPicker {
+    field: FolderField,
+    child: std::process::Child,
+}
+
 fn send_ctl(cmd: &str) -> Option<String> {
     let mut s = UnixStream::connect(SOCKET_PATH).ok()?;
     s.set_read_timeout(Some(Duration::from_millis(200))).ok();
@@ -265,6 +279,7 @@ struct SettingsApp {
     last_vram_refresh: Instant,
     toast: Option<(String, Instant)>,
     available_outputs: Vec<String>,
+    folder_picker: Option<FolderPicker>,
 }
 
 impl SettingsApp {
@@ -287,6 +302,7 @@ impl SettingsApp {
             last_vram_refresh: Instant::now(),
             toast: None,
             available_outputs: detect_connected_outputs(),
+            folder_picker: None,
         }
     }
 
@@ -297,6 +313,60 @@ impl SettingsApp {
 
     fn set_toast(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    /// Spawn a native folder chooser (async — the UI thread keeps running).
+    fn browse_folder(&mut self, field: FolderField) {
+        if self.folder_picker.is_some() {
+            self.set_toast("A folder chooser is already open");
+            return;
+        }
+        let current = match field {
+            FolderField::Screenshot => self.cfg.capture.screenshot_dir.clone(),
+            FolderField::Video => self.cfg.capture.video_dir.clone(),
+            FolderField::Telemetry => self.cfg.telemetry.path.clone(),
+        };
+        let start = start_dir_for(&current);
+        match spawn_folder_dialog(&start) {
+            Some(child) => {
+                self.folder_picker = Some(FolderPicker { field, child });
+            }
+            None => {
+                self.set_toast("No folder chooser available (install kdialog or zenity)");
+            }
+        }
+    }
+
+    /// Check a running folder chooser and apply the chosen path when it closes.
+    fn poll_folder_picker(&mut self) {
+        let Some(picker) = &mut self.folder_picker else {
+            return;
+        };
+        let Ok(Some(status)) = picker.child.try_wait() else {
+            return;
+        };
+        let picker = self.folder_picker.take().unwrap();
+        if !status.success() {
+            return; // cancelled
+        }
+        let Ok(output) = picker.child.wait_with_output() else {
+            return;
+        };
+        let Ok(text) = String::from_utf8(output.stdout) else {
+            return;
+        };
+        let path = text.trim().to_string();
+        if path.is_empty() {
+            return;
+        }
+        match picker.field {
+            FolderField::Screenshot => self.cfg.capture.screenshot_dir = path.clone(),
+            FolderField::Video => self.cfg.capture.video_dir = path.clone(),
+            FolderField::Telemetry => self.cfg.telemetry.path = path.clone(),
+        }
+        self.dirty = true;
+        self.save_config();
+        self.set_toast(format!("Folder set: {path}"));
     }
 
     fn save_config(&mut self) {
@@ -422,6 +492,9 @@ impl eframe::App for SettingsApp {
                 self.toast = None;
             }
         }
+
+        // Poll a running native folder chooser (non-blocking)
+        self.poll_folder_picker();
 
         // Capture hotkey press when listening
         if let Some(target) = self.recording_hotkey {
@@ -1023,6 +1096,36 @@ impl SettingsApp {
             ui.add_space(12.0);
 
             ui.horizontal(|ui| {
+                ui.label("Telemetry output folder");
+                let mut browse = false;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new("Browse...")
+                                .rounding(Rounding::same(6.0))
+                                .min_size(Vec2::new(84.0, 26.0)),
+                        )
+                        .clicked()
+                    {
+                        browse = true;
+                    }
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.cfg.telemetry.path)
+                                .desired_width(180.0),
+                        )
+                        .changed()
+                    {
+                        self.dirty = true;
+                    }
+                });
+                if browse {
+                    self.browse_folder(FolderField::Telemetry);
+                }
+            });
+            ui.add_space(12.0);
+
+            ui.horizontal(|ui| {
                 let is_rec = self.cfg.telemetry.enabled;
                 let btn_label = if is_rec {
                     "Stop Recording"
@@ -1196,7 +1299,18 @@ impl SettingsApp {
 
             ui.horizontal(|ui| {
                 ui.label("Screenshot folder");
+                let mut browse = false;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new("Browse...")
+                                .rounding(Rounding::same(6.0))
+                                .min_size(Vec2::new(84.0, 26.0)),
+                        )
+                        .clicked()
+                    {
+                        browse = true;
+                    }
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut self.cfg.capture.screenshot_dir)
@@ -1207,12 +1321,26 @@ impl SettingsApp {
                         self.dirty = true;
                     }
                 });
+                if browse {
+                    self.browse_folder(FolderField::Screenshot);
+                }
             });
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
                 ui.label("Video folder");
+                let mut browse = false;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new("Browse...")
+                                .rounding(Rounding::same(6.0))
+                                .min_size(Vec2::new(84.0, 26.0)),
+                        )
+                        .clicked()
+                    {
+                        browse = true;
+                    }
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut self.cfg.capture.video_dir)
@@ -1223,6 +1351,9 @@ impl SettingsApp {
                         self.dirty = true;
                     }
                 });
+                if browse {
+                    self.browse_folder(FolderField::Video);
+                }
             });
             ui.add_space(8.0);
 
@@ -1496,6 +1627,68 @@ impl SettingsApp {
     }
 }
 
+/// Expand a leading `~` to `$HOME` and resolve to an absolute path.
+fn expand_tilde_path(configured: &str) -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let trimmed = configured.trim();
+    if trimmed.is_empty() {
+        PathBuf::from(&home)
+    } else if trimmed == "~" {
+        PathBuf::from(&home)
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        PathBuf::from(&home).join(rest)
+    } else {
+        PathBuf::from(trimmed)
+    }
+}
+
+/// Starting directory for the folder chooser: the currently configured folder
+/// if it exists, otherwise `$HOME`.
+fn start_dir_for(configured: &str) -> PathBuf {
+    let dir = expand_tilde_path(configured);
+    if dir.is_dir() {
+        dir
+    } else {
+        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()))
+    }
+}
+
+/// Spawn a native folder chooser. `kdialog` (Qt/KDE native) is preferred and
+/// works on Plasma Wayland; `zenity` is the fallback. Runs async so the UI
+/// thread never blocks.
+fn spawn_folder_dialog(start: &Path) -> Option<std::process::Child> {
+    let kdialog = std::process::Command::new("kdialog")
+        .arg("--getexistingdirectory")
+        .arg(start)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match kdialog {
+        Ok(child) => return Some(child),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            eprintln!("huxell-settings: kdialog failed: {e}");
+            return None;
+        }
+    }
+    let zenity = std::process::Command::new("zenity")
+        .arg("--file-selection")
+        .arg("--directory")
+        .arg("--title")
+        .arg("Select folder")
+        .arg(start)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match zenity {
+        Ok(child) => Some(child),
+        Err(e) => {
+            eprintln!("huxell-settings: zenity failed: {e}");
+            None
+        }
+    }
+}
+
 fn open_telemetry_folder(configured_path: &str) {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let trimmed = configured_path.trim();
@@ -1634,8 +1827,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("huxell-settings")
-            .with_inner_size([720.0, 520.0])
-            .with_min_inner_size([600.0, 440.0])
+            .with_inner_size([1060.0, 800.0])
+            .with_min_inner_size([820.0, 560.0])
             .with_icon(icon)
             .with_title("HuXell Settings"),
         ..Default::default()

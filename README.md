@@ -14,7 +14,7 @@ Traditional in-game overlays (like MangoHud or Steam Overlay) inject GPU renderi
 
 1. **Read-Only Vulkan Stopwatch (`libhuxell_vk_x86_64.so`)** — Opt-in via `HUXELL=1 %command%`. Never allocates GPU memory, never touches swapchain images, never draws, and never limits frames. It only writes a `CLOCK_MONOTONIC` timestamp into lock-free shared memory (`/dev/shm/huxell-frames`) when `vkQueuePresentKHR` passes by.
 2. **Standalone Wayland Overlay Daemon (`huxell-overlay`)** — Renders a click-through `zwlr_layer_shell_v1` overlay on CPU (`tiny-skia` + `fontdue` into double-buffered `wl_shm`, **0% GPU / 0 MB VRAM**), reads NVML + Linux sysfs sensors in the background, and provides a native KDE Plasma system tray icon.
-3. **Live GUI Configurator (`huxell-settings`)** — Customize metrics, display order, horizontal/vertical layout, screen position, opacity, font size, capture directories, codecs, audio, quality, and all global hotkeys with instant live reload.
+3. **Live GUI Configurator (`huxell-settings`)** — Customize metrics, display order, horizontal/vertical layout, screen position, opacity, font size, capture directories (native folder chooser), codecs, audio, quality, and all global hotkeys with instant live reload.
 
 ```text
 Game (HUXELL=1) ──▶ libhuxell_vk.so (stopwatch only) ──▶ /dev/shm/huxell-frames
